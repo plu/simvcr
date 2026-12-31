@@ -5,7 +5,7 @@ set -euo pipefail
 # SIMULATOR and SIMULATOR_OS choose the simulator. It is created for this run and deleted afterwards.
 cd "$MISE_PROJECT_ROOT"
 device="${SIMULATOR:-iPhone 17}"
-os="${SIMULATOR_OS:-$(xcrun simctl list runtimes -j | jq -r '[.runtimes[] | select(.isAvailable and .platform == "iOS")] | last | .version')}"
+os="${SIMULATOR_OS:-}" # Empty means the newest.
 out="$PWD/build/integration"
 simvcr="$PWD/build/bin/simvcr"
 port=8975 # The sample app uses it.
@@ -32,9 +32,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
-step "Create a simulator: $device, iOS $os"
-runtime="$(xcrun simctl list runtimes -j | jq -r --arg os "$os" '[.runtimes[] | select(.isAvailable and .platform == "iOS" and (.version | startswith($os)))] | last | .identifier // empty')"
-[ -n "$runtime" ] || fail "no iOS $os runtime is installed"
+step "Create a simulator: $device, iOS ${os:-newest}"
+# Some runtimes are for a single device type, so the version alone is not enough.
+runtime="$(xcrun simctl list runtimes -j | jq -r --arg os "$os" --arg device "$device" '
+  [.runtimes[] | select(.isAvailable and .platform == "iOS" and (.version | startswith($os))
+    and any(.supportedDeviceTypes[]; .name == $device))] | last | .identifier // empty')"
+[ -n "$runtime" ] || fail "no installed iOS ${os:-} runtime supports $device"
+echo "$runtime"
 udid="$(xcrun simctl create "simvcr integration" "$device" "$runtime")"
 xcrun simctl boot "$udid"
 

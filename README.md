@@ -11,6 +11,9 @@ It works for `URLSession`, including background sessions, and for `WKWebView`.
 mise use github:plu/simvcr
 ```
 
+While this repository is private, mise needs a GitHub token that can read it, for example
+`GITHUB_TOKEN="$(gh auth token)" mise use github:plu/simvcr`.
+
 simvcr needs a Mac with Apple silicon and macOS 26 or later.
 
 Add this repository as a Swift package and link `SimVCRTesting` to your **UI test target**, not to your app. Then
