@@ -21,10 +21,16 @@ public final class ReplaySession: TrafficSession {
     switch player.next(for: request) {
     case let .play(interaction):
       switch interaction.outcome {
-      case let .response(recorded):
+      case let .response(recorded) where recorded.ending == .complete:
         response.send(status: recorded.status, headers: recorded.headers, body: recorded.body)
+      case let .response(recorded):
+        response.head(status: recorded.status, headers: recorded.headers)
+        let sent = response.body(recorded.body)
+        if recorded.ending == .broken { response.abort(after: sent) }
       case .failure:
         response.abort()
+      case .pending:
+        break // No answer, as while recording. The connection is closed when the test ends.
       }
     case let .miss(unmatched):
       log("No response for \(unmatched.method) \(unmatched.url): \(unmatched.reason)")

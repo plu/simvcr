@@ -70,18 +70,22 @@ private func serve(_ mode: Mode, _ options: ServeOptions) async throws {
     hosts: Dictionary(hosts.map { ($0[0], $0[1]) }, uniquingKeysWith: { $1 })
   )
   let manager: SessionManager
-  let server: ControlServer
   do {
     manager = try SessionManager(
       mode: mode, store: RecordingStore(directory: directory),
       authority: CertificateAuthority(directory: CertificateAuthority.defaultDirectory),
       client: client, control: Simctl(), log: log
     )
-    server = ControlServer(manager: manager)
-    try await server.start(port: options.port)
   } catch {
     try? await client.shutdown()
-    throw SimVCRError("Cannot start on port \(options.port): \(error)")
+    throw error
+  }
+  let server = ControlServer(manager: manager)
+  do {
+    try await server.start(port: options.port)
+  } catch {
+    await manager.shutdown()
+    throw SimVCRError("Cannot listen on port \(options.port): \(error)")
   }
   log("\(mode == .record ? "Recording to" : "Replaying from") \(directory.path), port \(options.port)")
 
@@ -97,6 +101,8 @@ private func serve(_ mode: Mode, _ options: ServeOptions) async throws {
   await server.stop()
   await manager.shutdown()
   if status != 0 { throw ExitCode(status) }
+  let unsaved = await manager.unsaved
+  if !unsaved.isEmpty { throw SimVCRError("Not saved: \(unsaved.joined(separator: ", "))") }
 }
 
 /// Runs the wrapped command with this terminal and returns its status.

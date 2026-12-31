@@ -34,12 +34,15 @@ public struct RequestKey: Hashable, Sendable {
 
   private static func normalize(body: Data, contentType: String?, rules: Rules) -> Data {
     guard !body.isEmpty, let contentType else { return body }
-    let type = contentType.split(separator: ";")[0].trimmingCharacters(in: .whitespaces).lowercased()
+    let type = contentType.prefix { $0 != ";" }.trimmingCharacters(in: .whitespaces).lowercased()
     if type.hasSuffix("/json") || type.hasSuffix("+json") {
-      return normalizeJSON(body, rules: rules)
+      return normalizeJSON(body, rules: rules) ?? body
     }
     if type == "application/x-www-form-urlencoded" {
-      return Data(sortedFields(String(decoding: body, as: UTF8.self), ignoring: rules.ignoreBodyFields).utf8)
+      // URLSession also gives this type to bodies without one, so it can be anything.
+      if let json = normalizeJSON(body, rules: rules) { return json }
+      guard let form = String(data: body, encoding: .utf8) else { return body }
+      return Data(sortedFields(form, ignoring: rules.ignoreBodyFields).utf8)
     }
     if type.hasPrefix("multipart/"), let boundary = boundary(in: contentType) {
       return replace(Data(boundary.utf8), in: body, with: Data("boundary".utf8))
@@ -60,11 +63,10 @@ public struct RequestKey: Hashable, Sendable {
       .joined(separator: "&")
   }
 
-  private static func normalizeJSON(_ body: Data, rules: Rules) -> Data {
-    guard let value = try? JSONSerialization.jsonObject(with: body, options: .fragmentsAllowed) else { return body }
-    let options: JSONSerialization.WritingOptions = [.sortedKeys, .fragmentsAllowed]
-    return (try? JSONSerialization.data(withJSONObject: strip(value, of: rules.ignoreBodyFields), options: options))
-      ?? body
+  /// Returns nil if the body is not a JSON object or array.
+  private static func normalizeJSON(_ body: Data, rules: Rules) -> Data? {
+    guard let value = try? JSONSerialization.jsonObject(with: body) else { return nil }
+    return try? JSONSerialization.data(withJSONObject: strip(value, of: rules.ignoreBodyFields), options: .sortedKeys)
   }
 
   private static func strip(_ value: Any, of ignored: Set<String>) -> Any {

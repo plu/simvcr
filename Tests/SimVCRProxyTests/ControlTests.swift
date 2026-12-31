@@ -9,11 +9,16 @@ import Testing
 
 private final class FakeSimulators: SimulatorControlling {
   let ports = Mutex<[String: Int]>([:])
+  let isLost = Mutex(false)
 
   func trust(certificate _: URL, udid _: String) {}
 
   func setProxy(port: Int, udid: String) {
     ports.withLock { $0[udid] = port }
+  }
+
+  func proxyWasLost(udid _: String) -> Bool {
+    isLost.withLock { $0 }
   }
 
   func clearProxy(udid: String) {
@@ -52,6 +57,11 @@ private struct Setup {
     return try #require(json?["id"])
   }
 
+  func finish(_ id: String, _ result: String = "passed") async throws {
+    #expect(try await post("/\(id)/finish", "{}").body == #"{"unmatched":[]}"#)
+    #expect(try await post("/\(id)/result", #"{"result": "\#(result)"}"#).status == 200)
+  }
+
   func request(_ url: String, udid: String? = nil) async throws -> Reply {
     let ports = simulators.ports.withLock { $0 }
     let port = try #require(ports[udid ?? self.udid])
@@ -81,7 +91,7 @@ struct ControlTests {
     for test in ["A/testOne", "A/testTwo"] {
       let id = try await recorder.start(test)
       _ = try await recorder.request(fixture.url)
-      #expect(try await recorder.post("/\(id)/finish", #"{"passed": true}"#).body == #"{"unmatched":[]}"#)
+      try await recorder.finish(id)
     }
     try await recorder.stop()
     await fixture.upstream.stop()
@@ -90,7 +100,7 @@ struct ControlTests {
     let id = try await player.start("A/testTwo")
     #expect(try await player.request(fixture.url).body == "1")
     #expect(try await player.request(fixture.url).status == 599)
-    let finish = try await player.post("/\(id)/finish", #"{"passed": true}"#)
+    let finish = try await player.post("/\(id)/finish", "{}")
     let result = try JSONDecoder().decode(FinishResult.self, from: Data(finish.body.utf8))
     #expect(result.unmatched.map(\.reason) == ["the only recording is already used"])
     #expect(try await player.request(fixture.url).status == 503)
@@ -98,14 +108,14 @@ struct ControlTests {
     await fixture.cleanUp()
   }
 
-  @Test func `a failed test keeps the old recording`() async throws {
+  @Test func `only a passed test replaces its recording`() async throws {
     let fixture = try await fixture()
     let setup = try await Setup(.record, fixture)
     let store = RecordingStore(directory: fixture.directory)
-    for passed in [true, false] {
+    for result in ["passed", "failed", "skipped"] {
       let id = try await setup.start()
       _ = try await setup.request(fixture.url)
-      _ = try await setup.post("/\(id)/finish", #"{"passed": \#(passed)}"#)
+      try await setup.finish(id, result)
     }
     guard case let .response(response) = try store.load("LoginTests/testLogin")?.interactions.first?.outcome else {
       Issue.record("No recording")
@@ -121,7 +131,47 @@ struct ControlTests {
     let setup = try await Setup(.record, fixture)
     let first = try await setup.start("A/testOne")
     _ = try await setup.start("A/testTwo")
-    #expect(try await setup.post("/\(first)/finish", #"{"passed": true}"#).status == 404)
+    #expect(try await setup.post("/\(first)/finish", "{}").status == 404)
+    try await setup.stop()
+    await fixture.cleanUp()
+  }
+
+  @Test func `a skipped test can start during replay`() async throws {
+    let fixture = try await fixture()
+    let recorder = try await Setup(.record, fixture)
+    try await recorder.finish(recorder.start(), "skipped")
+    try await recorder.stop()
+    let player = try await Setup(.replay, fixture)
+    _ = try await player.start()
+    try await player.stop()
+    await fixture.cleanUp()
+  }
+
+  @Test(arguments: [Mode.record, .replay]) func `a test that lost its proxy fails`(mode: Mode) async throws {
+    let fixture = try await fixture()
+    let store = RecordingStore(directory: fixture.directory)
+    let old = Recording(test: "LoginTests/testLogin", recordedAt: Date(timeIntervalSince1970: 0), interactions: [])
+    try store.save(old)
+    let setup = try await Setup(mode, fixture)
+    let id = try await setup.start()
+    setup.simulators.isLost.withLock { $0 = true }
+    let finish = try await setup.post("/\(id)/finish", "{}")
+    #expect(finish.status == 500)
+    #expect(finish.body.contains("network settings changed"))
+    #expect(try await setup.post("/\(id)/result", #"{"result": "passed"}"#).status == 404)
+    #expect(try store.load(old.test) == old)
+    try await setup.stop()
+    await fixture.cleanUp()
+  }
+
+  @Test func `a recording that cannot be written is remembered`() async throws {
+    let fixture = try await fixture()
+    let setup = try await Setup(.record, fixture)
+    let id = try await setup.start("Blocked/testOne")
+    try Data().write(to: fixture.directory.appending(path: "Blocked"))
+    _ = try await setup.post("/\(id)/finish", "{}")
+    #expect(try await setup.post("/\(id)/result", #"{"result": "passed"}"#).status == 500)
+    #expect(await setup.manager.unsaved == ["Blocked/testOne"])
     try await setup.stop()
     await fixture.cleanUp()
   }
@@ -135,7 +185,7 @@ struct ControlTests {
     _ = try await setup.request(fixture.url + "/one")
     _ = try await setup.request(fixture.url + "/two", udid: other)
     for id in [first, second] {
-      _ = try await setup.post("/\(id)/finish", #"{"passed": true}"#)
+      try await setup.finish(id)
     }
     let store = RecordingStore(directory: fixture.directory)
     #expect(try store.load("A/testOne")?.interactions.map(\.request.url) == [fixture.url + "/one"])

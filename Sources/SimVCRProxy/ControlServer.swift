@@ -15,8 +15,8 @@ public struct ControlServer: Sendable {
     var mode: Mode
   }
 
-  private struct FinishRequest: Decodable {
-    var passed: Bool
+  private struct ResultRequest: Decodable {
+    var result: TestResult
   }
 
   private let server: HTTPServer
@@ -48,11 +48,16 @@ public struct ControlServer: Sendable {
         let id = try await manager.start(test: start.test, udid: start.udid)
         response.send(status: 201, json: StartResponse(id: id, mode: manager.mode))
       } else if request.method == "POST", path.count == 4, path[..<2] == ["v1", "sessions"], path[3] == "finish" {
-        let finish = try JSONDecoder().decode(FinishRequest.self, from: request.body)
-        guard let result = try await manager.finish(id: String(path[2]), passed: finish.passed) else {
+        guard let result = try await manager.finish(id: String(path[2])) else {
           return response.send(status: 404, json: ["error": "No such session"])
         }
         response.send(status: 200, json: result)
+      } else if request.method == "POST", path.count == 4, path[..<2] == ["v1", "sessions"], path[3] == "result" {
+        let result = try JSONDecoder().decode(ResultRequest.self, from: request.body).result
+        guard try await manager.report(result, id: String(path[2])) else {
+          return response.send(status: 404, json: ["error": "No such recording"])
+        }
+        response.send(status: 200, json: [String: String]())
       } else {
         response.send(status: 404, json: ["error": "Not found"])
       }

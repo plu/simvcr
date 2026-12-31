@@ -29,6 +29,8 @@ public struct Interaction: Codable, Equatable, Sendable {
     case response(RecordedResponse)
     /// The server could not be reached, or the connection broke before a response.
     case failure(String)
+    /// The server had not answered when the test ended, as with long polling.
+    case pending
   }
 }
 
@@ -47,14 +49,24 @@ public struct RecordedRequest: Codable, Equatable, Sendable {
 }
 
 public struct RecordedResponse: Codable, Equatable, Sendable {
+  public enum Ending: String, Codable, Sendable {
+    case complete
+    /// The connection broke in the middle of the body.
+    case broken
+    /// The body was still arriving when the test ended, as with an event stream.
+    case open
+  }
+
   public var status: Int
   public var headers: [Header]
   public var body: Data
+  public var ending: Ending
 
-  public init(status: Int, headers: [Header] = [], body: Data = Data()) {
+  public init(status: Int, headers: [Header] = [], body: Data = Data(), ending: Ending = .complete) {
     self.status = status
     self.headers = headers
     self.body = body
+    self.ending = ending
   }
 }
 

@@ -20,17 +20,19 @@ add one line to the base class of your UI tests, before the app is launched:
 import SimVCRTesting
 import XCTest
 
+@MainActor
 class UITestCase: XCTestCase {
   let app = XCUIApplication()
 
-  override func setUpWithError() throws {
+  override func setUp() async throws {
     try SimVCR.start(for: self)
     app.launch()
   }
 }
 ```
 
-The end of the test is reported automatically.
+The end of the test is reported automatically. The app is terminated right after the test method, before `tearDown`.
+To use the app after the test, for example for a screenshot, call `addTeardownBlock` after `SimVCR.start`.
 
 ## Use
 
@@ -44,12 +46,18 @@ To run tests from Xcode, leave out the `--` and the command. simvcr then runs un
 Each test has its own file, such as `Recordings/LoginTests/testLogin.json.gz`. Recording a test again replaces its
 file, but only if the test passes.
 
+If the Mac's network changes during a test, for example because a VPN connects, the test fails and asks you to run it
+again. The simulator drops the proxy for a moment then, so requests could have bypassed simvcr.
+
 ## How replay finds a response
 
 A request gets the first unused response that was recorded for the same method, URL and body. So if a test loads
 `/users` three times, it gets the three responses in their original order.
 
 The order of query items, form fields and JSON keys does not matter. Headers are not compared.
+
+A response that broke off while recording breaks off again. One that was still open at the end of the test, such as an
+event stream, stays open.
 
 If there is no response left, the app gets status 599 and the test fails with a message like this:
 
@@ -76,7 +84,8 @@ makes different requests.
 - `ignoreQueryItems` and `ignoreBodyFields` are left out when requests are compared. Use them for values that change
   in every run.
 - `redactHeaders` are saved as `REDACTED`. This always happens to `Authorization`, `Cookie` and cookie values.
-  **Bodies are saved as they are**, so check them for secrets before you commit recordings.
+  **URLs and bodies are saved as they are**, so check them for secrets, such as tokens in a query, before you commit
+  recordings.
 - `ignoreHosts` are not recorded, and are blocked during replay without failing the test. The default is
   the hosts that iOS contacts on its own: Apple's, and the phishing check of web views. Your list replaces the
   default, which is in [Rules.swift](Sources/SimVCRCore/Rules.swift).
@@ -96,8 +105,11 @@ makes different requests.
 
 Every simulator has its own network configuration. simvcr points it to a proxy on your Mac and makes that simulator
 trust a certificate authority created on your Mac, in `~/Library/Application Support/simvcr`. Your Mac's own proxy
-and trust settings are not touched. When simvcr ends, it removes the proxy setting. If it was killed, use
-`simvcr reset <simulator ID>`, or restart the simulator.
+and trust settings are not touched.
+
+When simvcr ends, even if it is killed, the simulator gets its own proxy setting back. If that ever fails, use
+`simvcr reset <simulator ID>`, or restart the simulator. The certificate authority stays trusted in the simulator until
+you erase it. Its key never leaves your Mac.
 
 The UI tests talk to simvcr on `127.0.0.1:8973`. Use `--port` to change it. `xcodebuild` started by simvcr is told
 about the port; in Xcode, set `SIMVCR_PORT` in the scheme's test environment.
@@ -107,6 +119,8 @@ about the port; in Xcode, set `SIMVCR_PORT` in the scheme's test environment.
 ```sh
 mise install
 mise run generate          # creates SimVCR.xcworkspace
+hk install --mise          # optional: lint before every commit
+hk check --all
 mise run test:unit
 mise run build             # build/bin/simvcr
 mise run test:integration  # records and replays a sample app in a new simulator

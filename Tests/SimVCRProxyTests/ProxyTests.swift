@@ -125,6 +125,77 @@ struct ProxyTests {
       return
     }
     #expect(response.body == Data("data: 1\n\n".utf8))
+    #expect(response.ending == .open)
+
+    // Replay must not end it either: event streams connect again when they end.
+    try await fixture.withApp(ReplaySession(recording: recording, rules: Rules())) { app in
+      let received = Mutex("")
+      let hasEnded = Mutex(false)
+      let reader = Task {
+        let response = try await app.execute(HTTPClientRequest(url: fixture.url), timeout: .seconds(5))
+        for try await chunk in response.body {
+          received.withLock { $0 += String(buffer: chunk) }
+        }
+        hasEnded.withLock { $0 = true }
+      }
+      try await Task.sleep(for: .milliseconds(500))
+      #expect(received.withLock { $0 } == "data: 1\n\n")
+      #expect(!hasEnded.withLock { $0 })
+      reader.cancel()
+      _ = await reader.result
+    }
+    await fixture.cleanUp()
+  }
+
+  @Test(.timeLimit(.minutes(1))) func `a request without an answer gets none on replay`() async throws {
+    let fixture = try await Fixture { _, _, _ in }
+    func scenario(_ app: HTTPClient) async {
+      let error = await #expect(throws: HTTPClientError.self) {
+        try await app.execute(HTTPClientRequest(url: fixture.url), timeout: .milliseconds(300))
+      }
+      #expect(error == .deadlineExceeded)
+    }
+    let recording = try await fixture.record { await scenario($0) }
+    #expect(recording.interactions.map(\.outcome) == [.pending])
+    let session = ReplaySession(recording: recording, rules: Rules())
+    try await fixture.withApp(session) { await scenario($0) }
+    #expect(session.player.unmatched.isEmpty)
+    await fixture.cleanUp()
+  }
+
+  @Test(arguments: [true, false]) func `a response that broke off breaks off on replay`(hasLength: Bool) async throws {
+    let part = Data(repeating: 7, count: 1_000_000)
+    let fixture = try await Fixture { _, response, _ in
+      response.head(status: 200, headers: hasLength ? [Header("Content-Length", "2000000")] : [])
+      response.abort(after: response.body(part))
+    }
+    func scenario(_ app: HTTPClient) async throws {
+      let response = try await app.execute(HTTPClientRequest(url: fixture.url), timeout: .seconds(10))
+      var received = 0
+      await #expect(throws: (any Error).self) {
+        for try await chunk in response.body {
+          received += chunk.readableBytes
+        }
+      }
+      #expect(received == part.count)
+    }
+    let recording = try await fixture.record { try await scenario($0) }
+    guard case let .response(response) = recording.interactions.first?.outcome else {
+      Issue.record("Expected a response")
+      return
+    }
+    #expect(response.ending == .broken)
+    try await fixture.withApp(ReplaySession(recording: recording, rules: Rules())) { try await scenario($0) }
+    await fixture.cleanUp()
+  }
+
+  @Test func `the default port is left out of the URL`() async throws {
+    let fixture = try await Fixture { _, response, _ in response.send(status: 200) }
+    let session = ReplaySession(recording: Recording(test: "T/t", interactions: []), rules: Rules())
+    try await fixture.withApp(session) { app in
+      _ = try await app.send("https://api.test/x")
+    }
+    #expect(session.player.unmatched.map(\.url) == ["https://api.test/x"])
     await fixture.cleanUp()
   }
 

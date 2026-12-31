@@ -12,6 +12,7 @@ public enum SimVCR {
 
   private struct Session: Decodable {
     var id: String
+    var mode: String
   }
 
   private struct FinishResult: Decodable {
@@ -24,32 +25,76 @@ public enum SimVCR {
     var reason: String
   }
 
-  /// Call this in `setUpWithError`, before the app is launched. When it returns, the simulator's traffic is being
-  /// recorded or replayed for this test. The end of the test is reported automatically. The test fails if the app
-  /// made a request that was not recorded.
+  /// Call this in `setUp`, before the app is launched. When it returns, the simulator's traffic is being recorded or
+  /// replayed for this test. The end of the test is reported automatically. The test fails if the app made a request
+  /// that was not recorded.
   ///
-  /// - Parameter app: Terminated before the test ends, so that its late requests cannot reach the next test.
+  /// - Parameter app: Terminated now and right after the test method, so that its requests cannot reach another test.
   ///   Leave it out for the target app of the UI test bundle.
   public static func start(for testCase: XCTestCase, app: XCUIApplication? = nil) throws {
     guard let udid = ProcessInfo.processInfo.environment["SIMULATOR_UDID"] else {
       throw Failure(description: "simvcr only works in the iOS Simulator")
     }
+    // It is still running if the previous test crashed.
+    onMainThread { terminate(app) }
     let body = try JSONEncoder().encode(["udid": udid, "test": name(of: testCase)])
     let session: Session = try post("", body)
+    if session.mode == "record" {
+      nonisolated(unsafe) let testCase = testCase
+      onMainThread { ResultReporter.shared.add(session.id, for: testCase) }
+    }
 
-    // XCTest calls the block on the thread that runs the test.
-    nonisolated(unsafe) let run = testCase
     testCase.addTeardownBlock {
-      MainActor.assumeIsolated {
-        let app = app ?? XCUIApplication()
-        if app.state != .notRunning { app.terminate() }
-      }
-      let passed = run.testRun?.totalFailureCount == 0 && run.testRun?.hasBeenSkipped == false
-      let result: FinishResult = try post("/\(session.id)/finish", JSONEncoder().encode(["passed": passed]))
+      onMainThread { terminate(app) }
+      let result: FinishResult = try post("/\(session.id)/finish", Data("{}".utf8))
       // One failure for all: with `continueAfterFailure` off, only the first would be reported.
       if !result.unmatched.isEmpty {
         let requests = result.unmatched.map { "\($0.method) \($0.url): \($0.reason)" }
         XCTFail("simvcr has no response for " + requests.joined(separator: "\n"))
+      }
+    }
+  }
+
+  @MainActor
+  private static func terminate(_ app: XCUIApplication?) {
+    let app = app ?? XCUIApplication()
+    if app.state != .notRunning { app.terminate() }
+  }
+
+  /// `setUp` can run on any thread when it is async.
+  private static func onMainThread(_ body: @MainActor () -> Void) {
+    if Thread.isMainThread {
+      MainActor.assumeIsolated(body)
+    } else {
+      DispatchQueue.main.sync { MainActor.assumeIsolated(body) }
+    }
+  }
+
+  /// Tells simvcr whether a recorded test passed. `tearDown` can still fail a test, and only an observer runs later.
+  @MainActor
+  private final class ResultReporter: NSObject, @preconcurrency XCTestObservation {
+    static let shared = ResultReporter()
+    private var sessions: [ObjectIdentifier: String] = [:]
+
+    override private init() {
+      super.init()
+      XCTestObservationCenter.shared.addTestObserver(self)
+    }
+
+    func add(_ session: String, for testCase: XCTestCase) {
+      sessions[ObjectIdentifier(testCase)] = session
+    }
+
+    func testCaseDidFinish(_ testCase: XCTestCase) {
+      guard let session = sessions.removeValue(forKey: ObjectIdentifier(testCase)), let run = testCase.testRun else {
+        return
+      }
+      let result = run.totalFailureCount > 0 ? "failed" : run.hasBeenSkipped ? "skipped" : "passed"
+      do {
+        let _: [String: String] = try post("/\(session)/result", JSONEncoder().encode(["result": result]))
+      } catch {
+        // Too late to fail the test. simvcr itself reports recordings that it could not save.
+        print("simvcr: the result of \(name(of: testCase)) was not accepted: \(error)")
       }
     }
   }

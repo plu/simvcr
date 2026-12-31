@@ -105,9 +105,11 @@ public struct ResponseWriter: Sendable {
     channel.writeAndFlush(HTTPServerResponsePart.head(head), promise: nil)
   }
 
-  public func body(_ data: Data) {
-    guard !isHEAD, !data.isEmpty else { return }
-    channel.writeAndFlush(HTTPServerResponsePart.body(.byteBuffer(ByteBuffer(bytes: data))), promise: nil)
+  /// Returns when the data is on its way.
+  @discardableResult
+  public func body(_ data: Data) -> EventLoopFuture<Void> {
+    guard !isHEAD, !data.isEmpty else { return channel.eventLoop.makeSucceededVoidFuture() }
+    return channel.writeAndFlush(HTTPServerResponsePart.body(.byteBuffer(ByteBuffer(bytes: data))))
   }
 
   public func end() {
@@ -115,9 +117,10 @@ public struct ResponseWriter: Sendable {
     if !keepAlive { done.whenComplete { [channel] _ in channel.close(promise: nil) } }
   }
 
-  /// Breaks the connection, so the client sees a network error.
-  public func abort() {
-    channel.close(promise: nil)
+  /// Breaks the connection, so the client sees a network error. `sent` is the last part it must still get.
+  public func abort(after sent: EventLoopFuture<Void>? = nil) {
+    guard let sent else { return channel.close(promise: nil) }
+    sent.whenComplete { [channel] _ in channel.close(promise: nil) }
   }
 
   public func send(status: Int, headers: [Header] = [], body: Data = Data()) {
@@ -135,6 +138,12 @@ public struct ResponseWriter: Sendable {
   public func send(status: Int, json: some Encodable) {
     let body = (try? JSONEncoder().encode(json)) ?? Data()
     send(status: status, headers: [Header("Content-Type", "application/json")], body: body)
+  }
+}
+
+private extension String {
+  func trimmingSuffix(_ suffix: String) -> String {
+    hasSuffix(suffix) ? String(dropLast(suffix.count)) : self
   }
 }
 
@@ -186,6 +195,8 @@ private final class ConnectHandler: ChannelInboundHandler, RemovableChannelHandl
       return context.close(promise: nil)
     }
     let isPlain = target.port == 80
+    // The default port is left out, as in the URL that the app used.
+    let origin = isPlain ? "http://" + authority.trimmingSuffix(":80") : "https://" + authority.trimmingSuffix(":443")
     let channel = context.channel
     let operations = context.pipeline.syncOperations
     let removals = (replaced + [self]).map { operations.removeHandler($0) }
@@ -196,7 +207,7 @@ private final class ConnectHandler: ChannelInboundHandler, RemovableChannelHandl
         if !isPlain {
           try channel.pipeline.syncOperations.addHandler(NIOSSLServerHandler(context: interceptTLS(host)))
         }
-        try HTTPPipeline.add(to: channel, options: options, origin: (isPlain ? "http://" : "https://") + authority)
+        try HTTPPipeline.add(to: channel, options: options, origin: origin)
       } catch {
         options.log("Cannot intercept \(authority): \(error)")
         channel.close(promise: nil)

@@ -11,16 +11,31 @@ actor Simctl: SimulatorControlling {
 
   private var deviceSets: [String: [String]] = [:]
   private var guest: String?
+  /// `losses` is how often the proxy had been replaced when the current test started.
+  private var holds: [String: (hold: ProxyHold, losses: Int)] = [:]
 
   func trust(certificate: URL, udid: String) async throws {
     try await simctl(udid, "keychain", udid, "add-root-cert", certificate.path)
   }
 
   func setProxy(port: Int, udid: String) async throws {
-    try await simctl(udid, "spawn", udid, guestPath(), "set", "\(port)")
+    // Fails if the simulator was restarted, which ends the helper.
+    if let hold = holds[udid]?.hold, let losses = try? await hold.losses() {
+      holds[udid] = (hold, losses)
+      return
+    }
+    let arguments = try await ["simctl"] + deviceSet(of: udid) + ["spawn", udid, guestPath(), "hold", "\(port)"]
+    let hold = try ProxyHold("/usr/bin/xcrun", arguments)
+    holds[udid] = try await (hold, hold.start())
+  }
+
+  func proxyWasLost(udid: String) async -> Bool {
+    guard let (hold, losses) = holds[udid] else { return true }
+    return await (try? hold.losses()) != losses
   }
 
   func clearProxy(udid: String) async throws {
+    if let hold = holds.removeValue(forKey: udid)?.hold, await hold.release() { return }
     try await simctl(udid, "spawn", udid, guestPath(), "clear")
   }
 

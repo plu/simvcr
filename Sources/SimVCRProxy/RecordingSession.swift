@@ -44,8 +44,8 @@ public final class RecordingSession: TrafficSession {
     }
   }
 
-  /// Ends the test. Requests still running get `grace` to complete. After that, a response is saved as far as
-  /// it arrived. That is how an endless stream ends.
+  /// Ends the test. Requests still running get `grace` to complete. After that they are saved as still open, with
+  /// what arrived so far. That is how an endless stream ends.
   public func finish(grace: Duration = .seconds(5)) async -> [Interaction] {
     let tasks = state.withLock { state in
       state.isFinished = true
@@ -67,7 +67,7 @@ public final class RecordingSession: TrafficSession {
         var request = entry.request
         request.headers = redactor.redact(request.headers)
         guard case var .response(response)? = entry.outcome else {
-          return Interaction(request: request, outcome: entry.outcome ?? .failure("No response before the test ended"))
+          return Interaction(request: request, outcome: entry.outcome ?? .pending)
         }
         response.headers = redactor.redact(response.headers)
         return Interaction(request: request, outcome: .response(response))
@@ -82,25 +82,24 @@ public final class RecordingSession: TrafficSession {
     if !request.body.isEmpty { outgoing.body = .bytes(ByteBuffer(bytes: request.body)) }
 
     var received: RecordedResponse?
+    var sent: EventLoopFuture<Void>?
     do {
       let response = try await client.execute(outgoing, timeout: .hours(1))
       let headers = Headers.forApp(response.headers.map { Header($0.name, $0.value) })
-      var recorded = RecordedResponse(status: Int(response.status.code), headers: headers)
-      received = recorded
-      writer.head(status: recorded.status, headers: headers)
+      received = RecordedResponse(status: Int(response.status.code), headers: headers)
+      writer.head(status: Int(response.status.code), headers: headers)
       for try await chunk in response.body {
         let data = Data(chunk.readableBytesView)
-        recorded.body.append(data)
-        received = recorded
-        writer.body(data)
+        received?.body.append(data)
+        sent = writer.body(data)
       }
       writer.end()
     } catch {
-      writer.abort()
-      if received == nil {
-        if entry != nil, !Task.isCancelled { log("\(request.method) \(request.url) failed: \(error)") }
-        return save(.failure(Task.isCancelled ? "No response before the test ended" : "\(error)"), at: entry)
-      }
+      let testEnded = Task.isCancelled
+      writer.abort(after: sent)
+      if entry != nil, !testEnded { log("\(request.method) \(request.url) failed: \(error)") }
+      if received == nil { return save(testEnded ? .pending : .failure("\(error)"), at: entry) }
+      received?.ending = testEnded ? .open : .broken
     }
     if let received { save(.response(received), at: entry) }
   }

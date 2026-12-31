@@ -50,6 +50,22 @@ final class SystemProcessTests: SampleTestCase {
   }
 }
 
+/// The integration script checks which of these get a recording.
+final class ResultTests: SampleTestCase {
+  func testSkipped() throws {
+    throw XCTSkip("Skipped after simvcr has started")
+  }
+
+  func testFailingTearDown() {}
+
+  /// Not async: XCTest hangs when an async tearDown fails and `continueAfterFailure` is off.
+  override nonisolated func tearDownWithError() throws {
+    if name.contains("testFailingTearDown"), ProcessInfo.processInfo.environment["MISBEHAVE"] == "1" {
+      XCTFail("Failed in tearDown")
+    }
+  }
+}
+
 /// The integration script expects these to fail when they are told to misbehave.
 final class MisbehavingTests: SampleTestCase {
   func testMisbehaving() {

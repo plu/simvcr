@@ -54,7 +54,7 @@ Marking the start and end of a test:
 | Part | Runs | Job |
 |---|---|---|
 | `simvcr` | Mac | Command line, control server, proxies, recordings |
-| `simvcr-guest` | Simulator, via `simctl spawn` | Sets or clears that simulator's proxy |
+| `simvcr-guest` | Simulator, via `simctl spawn` | Keeps that simulator's proxy set until simvcr ends |
 | `SimVCRTesting` | UI test runner | `SimVCR.start(for:)`; Foundation and XCTest only |
 
 `simvcr-guest` is embedded in the `simvcr` executable and unpacked to a cache folder on first use, so a
@@ -69,7 +69,7 @@ release is one file.
     simvcr reset <udid>
 
 With a command after `--`, simvcr runs it and exits with its status. Without one it keeps running, for
-tests started from Xcode. `reset` clears a proxy left behind if simvcr was killed.
+tests started from Xcode. `reset` clears a proxy that was left behind.
 
 ## How tests call simvcr
 
@@ -87,9 +87,17 @@ Start:
 End:
 
     POST http://127.0.0.1:8973/v1/sessions/<session>/finish
-    {"passed": true}
+    {}
 
     200 {"unmatched": [{"method": "GET", "url": "https://...", "reason": "all 2 recordings used"}]}
+
+Result, while recording:
+
+    POST http://127.0.0.1:8973/v1/sessions/<session>/result
+    {"result": "passed"}
+
+`finish` comes from a teardown block, which can still fail the test. `tearDown` runs after it and can fail the test
+too, so the result comes from an `XCTestObservation`, which runs last but can no longer fail the test.
 
 - The helper sends these with its own `URLSession`, configured to bypass the proxy, and blocks until the
   reply. `start` returns only when the recording is loaded and the proxy is set.
@@ -98,7 +106,7 @@ End:
 - If simvcr is not running, `start` throws and the test fails with a message saying so.
 
 `start(for:)` takes the test case and, optionally, the `XCUIApplication`. It registers a teardown block that
-terminates the app, sends `finish`, and records a test failure for each unmatched request.
+terminates the app, sends `finish`, and fails the test if there were unmatched requests.
 
 If the runner crashes without sending `finish`, the next `start` from the same simulator discards the old
 session.
@@ -109,6 +117,9 @@ session.
   (`~/Library/Developer/XCTestDevices`), which `simctl` must be pointed at. Still to be verified.
 - A local certificate authority is created on first use, with its key readable only by the user. It is
   trusted in the simulator with `simctl keychain add-root-cert`, never on the Mac.
+- The simulator's `configd` copies the Mac's network settings, and overwrites the proxy when they change. So
+  `simvcr-guest` keeps running, sets the proxy again and counts the losses. `finish` fails the test if there was one.
+  It removes the proxy when its input closes, which also happens when simvcr is killed.
 - When a session starts or ends, open connections from the previous one are closed.
 - While recording, cache headers are neutralised, so a cached response cannot hide a request.
 
@@ -118,11 +129,12 @@ One file per test: `Recordings/LoginTests/testLogin.json.gz`. It is gzip-compres
 statuses, headers and order, with bodies embedded as base64. Readable diffs are not a goal; to inspect one,
 use `gunzip -c testLogin.json.gz | jq`.
 
-- Failed connections are recorded too, and replayed as failures.
+- Failed connections are recorded too, and replayed as failures. So are responses that broke off, and requests and
+  responses that were still open when the test ended.
 - `Authorization`, `Cookie` and `Set-Cookie` values are redacted. `Set-Cookie` keeps the cookie's name and
-  attributes. Bodies are not redacted by default.
+  attributes. URLs and bodies are not redacted.
 - The file is written when the test ends, and replaces the old one in a single step, only if the test passed.
-  A failed run leaves the old recording in place.
+  A failed run leaves the old recording in place. A skipped test is saved only if it has no recording yet.
 
 ## Matching and consuming
 
@@ -163,7 +175,7 @@ GitHub-hosted runners only. Every job uses the tools pinned in `mise.toml` and r
 
 | Job | Runner | Does |
 |---|---|---|
-| Lint | `macos-26` | SwiftFormat and SwiftLint |
+| Lint | `macos-26` | `hk`: SwiftFormat, SwiftLint and arbitre |
 | Build and unit tests | `xcode-27`, Xcode 27.2 | Unit and proxy tests; builds the release executable and uploads it |
 | Integration, iOS 27 | `xcode-27`, Xcode 27.2, iOS 27.2 | Integration tests with the uploaded executable |
 | Integration, iOS 26 | `macos-26`, Xcode 26.6, iOS 26.5 | The same, with the same executable |

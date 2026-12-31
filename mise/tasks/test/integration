@@ -27,6 +27,7 @@ stop_server() {
 }
 cleanup() {
   stop_server
+  jobs -p | xargs kill 2>/dev/null || true
   if [ -n "$udid" ]; then xcrun simctl delete "$udid" || true; fi
 }
 trap cleanup EXIT
@@ -42,6 +43,10 @@ step "Build the sample app while the simulator starts"
 xcodebuild build-for-testing -quiet -workspace SimVCR.xcworkspace -scheme SampleApp \
   -destination "id=$udid" -derivedDataPath build/derived-data-ios
 xcrun simctl bootstatus "$udid" >/dev/null
+xcrun --sdk iphonesimulator clang -target arm64-apple-ios17.0-simulator \
+  -isysroot "$(xcrun --sdk iphonesimulator --show-sdk-path)" -fobjc-arc -framework Foundation \
+  Integration/simulator-proxy.m -o "$out/simulator-proxy"
+simulator_proxy() { xcrun simctl spawn "$udid" "$out/simulator-proxy" "$@"; }
 
 # ui_test <name> <xcodebuild arguments...>: prints the command that runs the UI tests.
 xctestrun="$(find build/derived-data-ios/Build/Products -name '*.xctestrun' -print -quit)"
@@ -49,6 +54,7 @@ ui_test() {
   local name="$1"
   shift
   xcodebuild test-without-building -xctestrun "$xctestrun" -destination "id=$udid" \
+    -test-timeouts-enabled YES -default-test-execution-time-allowance 180 \
     -resultBundlePath "$out/$name.xcresult" "$@" >"$out/$name.log" 2>&1
 }
 export -f ui_test
@@ -81,7 +87,18 @@ expect_success record "$simvcr" record --dir "$out/Recordings" -- \
   bash -c 'ui_test record -parallel-testing-enabled NO'
 unset SIMVCR_HOSTS SIMVCR_EXTRA_CA
 (cd "$out/Recordings" && find . -name '*.json.gz' | sort)
-[ "$(find "$out/Recordings" -name '*.json.gz' | wc -l)" -eq 5 ] || fail "expected 5 recordings"
+[ "$(find "$out/Recordings" -name '*.json.gz' | wc -l)" -eq 7 ] || fail "expected 7 recordings"
+
+step "Record a test that fails in tearDown"
+recording="$out/Recordings/ResultTests/testFailingTearDown.json.gz"
+before="$(shasum "$recording")"
+only=-only-testing:SampleAppUITests/ResultTests/testFailingTearDown
+export only
+export TEST_RUNNER_MISBEHAVE=1
+expect_failure teardown "Failed in tearDown" \
+  "$simvcr" record --dir "$out/Recordings" -- bash -c 'ui_test teardown -parallel-testing-enabled NO "$only"'
+unset TEST_RUNNER_MISBEHAVE
+[ "$(shasum "$recording")" = "$before" ] || fail "the failed test replaced its recording"
 
 step "Stop the server and replay"
 stop_server
@@ -97,6 +114,35 @@ expect_failure misbehave "/single: the only recording is already used" \
   "$simvcr" replay --dir "$out/Recordings" -- bash -c 'ui_test misbehave -parallel-testing-enabled NO "$only"'
 grep -qF "/unknown: never recorded" "$out/misbehave.log" || fail "the unknown request was not reported"
 unset TEST_RUNNER_MISBEHAVE
+
+step "Replay while the proxy is replaced, as when the Mac's network changes"
+"$simvcr" replay --dir "$out/Recordings" -- \
+  bash -c 'ui_test replaced -parallel-testing-enabled NO "$only"' 2>"$out/replaced-simvcr.log" &
+running=$!
+until grep -q "Replaying Misbehaving" "$out/replaced-simvcr.log"; do
+  kill -0 "$running" 2>/dev/null || fail "simvcr ended early, see $out/replaced-simvcr.log"
+  sleep 0.1
+done
+simulator_proxy replace
+[ "$(simulator_proxy get)" -ne 0 ] || fail "the proxy was not set again"
+if wait "$running"; then fail "the test passed although its proxy was replaced"; fi
+grep -qF "network settings changed during this test" "$out/replaced.log" || fail "the replaced proxy was not reported"
+echo "failed as expected: the proxy was set again and the test failed"
+
+step "End simvcr with Ctrl-C and kill it"
+for signal in INT KILL; do
+  "$simvcr" replay --dir "$out/Recordings" 2>/dev/null &
+  running=$!
+  for _ in $(seq 50); do nc -z 127.0.0.1 8973 && break; sleep 0.1; done
+  curl -sf -H 'Content-Type: application/json' -o /dev/null http://127.0.0.1:8973/v1/sessions \
+    -d "{\"udid\": \"$udid\", \"test\": \"MisbehavingTests/testMisbehaving\"}"
+  [ "$(simulator_proxy get)" -ne 0 ] || fail "the proxy was not set"
+  kill "-$signal" "$running"
+  wait "$running" 2>/dev/null || [ "$signal" = KILL ] || fail "simvcr failed after Ctrl-C"
+  for _ in $(seq 20); do [ "$(simulator_proxy get)" -eq 0 ] && break; sleep 0.1; done
+  [ "$(simulator_proxy get)" -eq 0 ] || fail "SIG$signal left the proxy behind"
+  echo "SIG$signal: the proxy is gone"
+done
 
 step "Run without simvcr"
 expect_failure not-running "Cannot reach simvcr on port 8973" ui_test not-running -parallel-testing-enabled NO "$only"

@@ -37,6 +37,23 @@ struct RequestKeyTests {
     #expect(key(type: form, body: "a=1&b=2") == key(type: form, body: "b=2&a=1"))
   }
 
+  @Test func `bodies of an unknown type are compared by what they are`() {
+    // URLSession calls every body without a type a form.
+    let form = "application/x-www-form-urlencoded"
+    #expect(key(type: form, body: #"{"a":1,"b":2}"#) == key(type: form, body: #"{"b":2,"a":1}"#))
+    func binary(_ bytes: [UInt8]) -> RequestKey {
+      let headers = [Header("Content-Type", form)]
+      return RequestKey(
+        RecordedRequest(method: "POST", url: "https://a.com/", headers: headers, body: Data(bytes)), rules: Rules()
+      )
+    }
+    #expect(binary([0xFF, 1]) != binary([0xFE, 1]))
+    for type in ["", ";", " ; charset=utf-8"] {
+      #expect(key(type: type, body: "a") == key(type: type, body: "a"))
+      #expect(key(type: type, body: "a") != key(type: type, body: "b"))
+    }
+  }
+
   @Test func `a random multipart boundary does not matter`() {
     func multipart(_ boundary: String, _ content: String) -> RequestKey {
       let type = "multipart/form-data; boundary=\"\(boundary)\""

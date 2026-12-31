@@ -9,8 +9,15 @@ public enum Mode: String, Codable, Sendable {
 /// What simvcr changes in a simulator.
 public protocol SimulatorControlling: Sendable {
   func trust(certificate: URL, udid: String) async throws
+  /// Sends the simulator's traffic to the proxy until `clearProxy`.
   func setProxy(port: Int, udid: String) async throws
+  /// Whether something else replaced the proxy since the last `setProxy`, even if only for a moment.
+  func proxyWasLost(udid: String) async -> Bool
   func clearProxy(udid: String) async throws
+}
+
+public enum TestResult: String, Codable, Sendable {
+  case passed, failed, skipped
 }
 
 public struct FinishResult: Codable, Equatable, Sendable {
@@ -49,6 +56,10 @@ public actor SessionManager {
   private let log: Log
   private var simulators: [String: Task<Simulator, any Error>] = [:]
   private var sessions: [String: Session] = [:]
+  /// Ended tests that wait for their result.
+  private var pending: [String: Recording] = [:]
+  /// Passed tests whose recordings could not be written.
+  public private(set) var unsaved: [String] = []
 
   public init(
     mode: Mode, store: RecordingStore, authority: CertificateAuthority, client: HTTPClient,
@@ -80,7 +91,7 @@ public actor SessionManager {
       traffic = .replaying(ReplaySession(recording: recording, rules: rules, log: log))
     }
     let simulator = try await simulator(udid)
-    // Every time: a simulator that was restarted has lost the setting.
+    // Every time: a simulator that was restarted has lost the setting, and this starts the watch for losses.
     try await control.setProxy(port: simulator.port, udid: udid)
     let session = Session(id: UUID().uuidString, udid: udid, test: test, traffic: traffic)
     switch traffic {
@@ -92,25 +103,53 @@ public actor SessionManager {
     return session.id
   }
 
-  /// Ends a session, or returns nil if there is no such session.
-  public func finish(id: String, passed: Bool) async throws -> FinishResult? {
+  /// Ends a session, or returns nil if there is no such session. A recording is not saved yet: `tearDown` comes
+  /// later and can still fail the test, see `report`.
+  public func finish(id: String) async throws -> FinishResult? {
     guard let session = sessions.removeValue(forKey: id) else { return nil }
-    let result: Result<FinishResult, any Error>
+    let wasLost = await control.proxyWasLost(udid: session.udid)
+    var unmatched: [Unmatched] = []
     switch session.traffic {
     case let .recording(recording):
       let interactions = await recording.finish()
-      result = Result { try save(interactions, of: session.test, passed: passed) }
+      if !wasLost { pending[id] = Recording(test: session.test, interactions: interactions) }
     case let .replaying(replaying):
       for interaction in replaying.player.unused {
         log("Not used by \(session.test): \(interaction.request.method) \(interaction.request.url)")
       }
-      result = .success(FinishResult(unmatched: replaying.player.unmatched))
+      unmatched = replaying.player.unmatched
     }
     // A new test may have started on this simulator while the last requests completed.
     if !sessions.values.contains(where: { $0.udid == session.udid }) {
       try? await simulators[session.udid]?.value.proxy.setSession(nil)
     }
-    return try result.get()
+    if wasLost {
+      log("The proxy setting was replaced during \(session.test)")
+      throw SimVCRError(
+        "The Mac's network settings changed during this test, so requests may have bypassed simvcr. Run it again."
+      )
+    }
+    return FinishResult(unmatched: unmatched)
+  }
+
+  /// Saves the recording of an ended session if its test passed. Returns false if there is no such recording.
+  public func report(_ result: TestResult, id: String) throws -> Bool {
+    guard let recording = pending.removeValue(forKey: id) else { return false }
+    let test = recording.test
+    // A skipped test needs a recording too, or it could not start during replay.
+    guard try result == .passed || (result == .skipped && store.load(test) == nil) else {
+      log("\(test) \(result == .failed ? "failed" : "was skipped"); its recording was not saved")
+      return true
+    }
+    do {
+      try store.save(recording)
+    } catch {
+      unsaved.append(test)
+      log("Cannot save \(test): \(error)")
+      throw error
+    }
+    log("Saved \(test): requests: \(recording.interactions.count)")
+    return true
   }
 
   /// Gives every simulator its direct connection back.
@@ -123,16 +162,6 @@ public actor SessionManager {
     }
     simulators = [:]
     try? await client.shutdown()
-  }
-
-  private func save(_ interactions: [Interaction], of test: String, passed: Bool) throws -> FinishResult {
-    if passed {
-      try store.save(Recording(test: test, interactions: interactions))
-      log("Saved \(test): requests: \(interactions.count)")
-    } else {
-      log("\(test) failed; its recording was not saved")
-    }
-    return FinishResult(unmatched: [])
   }
 
   private func simulator(_ udid: String) async throws -> Simulator {
