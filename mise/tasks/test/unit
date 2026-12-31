@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+#MISE description="Run the unit and proxy tests"
+set -euo pipefail
+
+cd "$MISE_PROJECT_ROOT"
+mise run generate
+xcodebuild test -quiet -workspace SimVCR.xcworkspace -scheme UnitTests \
+  -destination 'platform=macOS,arch=arm64' -derivedDataPath build/derived-data

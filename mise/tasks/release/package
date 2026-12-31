@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+#MISE description="Pack build/bin/simvcr as RELEASE_TAG into build/release, with checksums"
+set -euo pipefail
+
+cd "${MISE_PROJECT_ROOT:-$PWD}"
+version="${RELEASE_TAG:?RELEASE_TAG is not set}"
+version="${version#v}"
+built="$(build/bin/simvcr --version)"
+[ "$built" = "$version" ] || { echo "error: the executable is version $built, not $version" >&2; exit 1; }
+
+# mise picks this file by its name: the operating system and the architecture.
+archive="simvcr-$version-macos-arm64.tar.gz"
+rm -rf build/release build/package
+mkdir -p build/release build/package
+cp build/bin/simvcr LICENSE build/package/
+tar -czf "build/release/$archive" -C build/package simvcr LICENSE
+(cd build/release && shasum -a 256 "$archive" | tee SHA256SUMS)

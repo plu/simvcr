@@ -1,0 +1,13 @@
+included:
+  - Sources
+  - Tests
+  - Integration
+  - Project.swift
+  - Package.swift
+  - Tuist.swift
+  - Tuist/Package.swift
+disabled_rules:
+  - identifier_name
+  - opening_brace # SwiftFormat moves the brace after a multi-line condition
+  - trailing_comma
+  - optional_data_string_conversion

@@ -1,0 +1,111 @@
+name: CI
+
+# The release workflow also calls this. It then publishes the executable built and tested here.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+# A newer push to the same PR or branch supersedes the running checks.
+# In a call from Release, github.workflow is "Release", so a push to main never cancels a release.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: /bin/bash --noprofile --norc -euo pipefail {0}
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      - name: SwiftLint
+        run: mise run lint:swiftlint
+      - name: SwiftFormat
+        if: ${{ !cancelled() }}
+        run: mise run lint:swiftformat
+      - name: actionlint
+        if: ${{ !cancelled() }}
+        run: actionlint
+
+  build:
+    name: Build and unit tests
+    # GitHub's image with Xcode 27; the macos-26 image stops at Xcode 26.
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Select Xcode 27.2
+        run: sudo xcode-select -s /Applications/Xcode_27.2.app
+      - name: Cache Swift packages
+        uses: actions/cache@v6
+        with:
+          path: Tuist/.build
+          key: tuist-packages-${{ runner.os }}-${{ hashFiles('Tuist/Package.resolved', 'Tuist/Package.swift') }}
+          restore-keys: tuist-packages-${{ runner.os }}-
+      - uses: jdx/mise-action@v5
+      - name: Version
+        if: github.ref_type == 'tag'
+        run: echo "TUIST_MARKETING_VERSION=${GITHUB_REF_NAME#v}" >> "${GITHUB_ENV}"
+      - name: Unit tests
+        run: mise run test:unit
+      - name: Build
+        run: mise run build
+      # A tar file, because artifacts lose the execute permission.
+      - name: Pack
+        run: tar -czf bin.tar.gz -C build/bin simvcr simvcr-testserver
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bin
+          path: bin.tar.gz
+          if-no-files-found: error
+
+  integration:
+    name: Integration, iOS ${{ matrix.ios }}
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # The proxy setting is private API, so both iOS versions are tested, with the same executable.
+        include:
+          - { ios: "27.2", runner: xcode-27, xcode: "27.2" }
+          - { ios: "26.5", runner: macos-26, xcode: "26.6" }
+    steps:
+      - uses: actions/checkout@v7
+      - name: Select Xcode ${{ matrix.xcode }}
+        run: sudo xcode-select -s "/Applications/Xcode_${{ matrix.xcode }}.app"
+      - name: Cache Swift packages
+        uses: actions/cache@v6
+        with:
+          path: Tuist/.build
+          key: tuist-packages-${{ runner.os }}-${{ hashFiles('Tuist/Package.resolved', 'Tuist/Package.swift') }}
+          restore-keys: tuist-packages-${{ runner.os }}-
+      - uses: jdx/mise-action@v5
+      - uses: actions/download-artifact@v8
+        with:
+          name: bin
+      - name: Unpack
+        run: mkdir -p build/bin && tar -xzf bin.tar.gz -C build/bin
+      - name: Integration tests
+        run: mise run test:integration
+        env:
+          SIMULATOR_OS: ${{ matrix.ios }}
+      - name: Upload the results
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: integration-ios-${{ matrix.ios }}
+          path: |
+            build/integration
+            !build/integration/server-ca

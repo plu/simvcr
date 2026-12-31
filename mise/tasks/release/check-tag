@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+#MISE description="Fail unless RELEASE_TAG is a version higher than the latest release (LATEST_TAG)"
+set -euo pipefail
+
+# A release published after a higher one would become "latest", and mise would downgrade everyone to it.
+fail() { echo "error: $*" >&2; exit 1; }
+
+tag="${RELEASE_TAG:?RELEASE_TAG is not set}"
+latest="${LATEST_TAG:-}"
+[[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "$tag is not a version tag like v1.2.3"
+if [ -z "$latest" ]; then
+  echo "ok: $tag is the first release"
+  exit 0
+fi
+[ "$tag" != "$latest" ] || fail "$tag is already the latest release"
+highest="$(printf '%s\n%s\n' "${tag#v}" "${latest#v}" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)"
+[ "$highest" = "${tag#v}" ] || fail "$tag is lower than the latest release $latest"
+echo "ok: $tag is newer than $latest"

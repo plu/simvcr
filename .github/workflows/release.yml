@@ -1,0 +1,87 @@
+name: Release
+
+# Pushing a tag like v1.2.3 publishes the executable that CI built and tested for that commit.
+on:
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: /bin/bash --noprofile --norc -euo pipefail {0}
+
+jobs:
+  check:
+    name: Check the tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Is a version, and newer than the latest release
+        run: |
+          # Only "Not Found" means there is no release yet. Any other error stops here.
+          if ! latest="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name 2>&1)"; then
+            [[ "${latest}" == *"Not Found"* ]] || { echo "::error::${latest}"; exit 1; }
+            latest=""
+          fi
+          RELEASE_TAG="${GITHUB_REF_NAME}" LATEST_TAG="${latest}" bash mise/tasks/release/check-tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  ci:
+    needs: check
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    name: Publish
+    needs: ci
+    runs-on: macos-26
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: bin
+      - name: Package
+        run: |
+          mkdir -p build/bin && tar -xzf bin.tar.gz -C build/bin
+          RELEASE_TAG="${GITHUB_REF_NAME}" bash mise/tasks/release/package
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-checksums: build/release/SHA256SUMS
+      - name: Publish the GitHub Release
+        run: |
+          gh release create "${GITHUB_REF_NAME}" build/release/* \
+            --title "simvcr ${GITHUB_REF_NAME#v}" --generate-notes --verify-tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  verify:
+    name: Install with mise
+    needs: publish
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      # No checkout: this is what someone else's machine does.
+      - uses: jdx/mise-action@v5
+        with:
+          install: false
+      - name: Install and run
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          installed="$(mise exec "github:${GITHUB_REPOSITORY}@${version}" -- simvcr --version)"
+          echo "simvcr ${installed}"
+          [ "${installed}" = "${version}" ]
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
