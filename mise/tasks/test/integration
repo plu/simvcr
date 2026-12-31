@@ -58,7 +58,7 @@ ui_test() {
   local name="$1"
   shift
   xcodebuild test-without-building -xctestrun "$xctestrun" -destination "id=$udid" \
-    -test-timeouts-enabled YES -default-test-execution-time-allowance 180 \
+    -test-timeouts-enabled YES -default-test-execution-time-allowance 600 \
     -resultBundlePath "$out/$name.xcresult" "$@" >"$out/$name.log" 2>&1
 }
 export -f ui_test
@@ -152,12 +152,14 @@ step "Run without simvcr"
 expect_failure not-running "Cannot reach simvcr on port 8973" ui_test not-running -parallel-testing-enabled NO "$only"
 
 step "Replay on two simulators at once"
-# Three times each. Otherwise the first clone is done before the second has started.
+# The tests wait for each other, so that both simulators are in use at the same time.
 # On a simulator that has just started, as the clones have, iOS sometimes never starts a background download.
 export skip=-skip-testing:SampleAppUITests/SystemProcessTests/testBackgroundDownload
 xcrun simctl shutdown "$udid"
+mkdir "$out/meeting-point"
+export TEST_RUNNER_MEETING_POINT="$out/meeting-point"
 expect_success parallel "$simvcr" replay --dir "$out/Recordings" -- \
-  bash -c 'ui_test parallel -parallel-testing-enabled YES -parallel-testing-worker-count 2 -test-iterations 3 "$skip"'
+  bash -c 'ui_test parallel -parallel-testing-enabled YES -parallel-testing-worker-count 2 "$skip"'
 clones="$(grep -oE "Clone [0-9]+ of [^']*" "$out/parallel.log" | grep -oE 'Clone [0-9]+' | sort -u | wc -l | tr -d ' ')"
 [ "$clones" -ge 2 ] || fail "the tests ran on $clones clones, expected 2"
 

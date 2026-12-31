@@ -7,8 +7,22 @@ class SampleTestCase: XCTestCase {
 
   override func setUp() async throws {
     continueAfterFailure = false
+    try await meetOtherSimulator()
     try SimVCR.start(for: self)
     app.launch()
+  }
+
+  /// Waits until tests run on two simulators, when the integration script asks for it. Otherwise a fast simulator
+  /// could run all tests before a slow one has started.
+  private func meetOtherSimulator() async throws {
+    let environment = ProcessInfo.processInfo.environment
+    guard let folder = environment["MEETING_POINT"], let udid = environment["SIMULATOR_UDID"] else { return }
+    try Data().write(to: URL(filePath: folder).appending(path: udid))
+    let deadline = Date(timeIntervalSinceNow: 420)
+    while try FileManager.default.contentsOfDirectory(atPath: folder).count < 2 {
+      try XCTSkipIf(Date() > deadline, "No other simulator came")
+      try await Task.sleep(for: .milliseconds(200))
+    }
   }
 
   func expectResults(
