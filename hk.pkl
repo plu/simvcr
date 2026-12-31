@@ -1,0 +1,16 @@
+// `hk check --all` runs the linters, `hk fix --all` also fixes what they can.
+amends "hk:/Config.pkl"
+import "hk:/Builtins.pkl"
+
+steps {
+  ["arbitre"] = Builtins.arbitre
+  ["swiftformat"] {
+    glob = "**/*.swift"
+    check = "swiftformat --lint {{files}}"
+    fix = "swiftformat {{files}}"
+  }
+  ["swiftlint"] {
+    glob = "**/*.swift"
+    check = "swiftlint lint --strict --quiet {{files}}"
+  }
+}
