@@ -50,6 +50,13 @@ jobs:
       - name: Version
         if: github.ref_type == 'tag'
         run: echo "TUIST_MARKETING_VERSION=${GITHUB_REF_NAME#v}" >> "${GITHUB_ENV}"
+      # Which test targets have passed. Tuist skips them until they or their dependencies change.
+      - name: Cache passed tests
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/tuist/SelectiveTests
+          key: passed-tests-xcode-27.2-${{ github.sha }}
+          restore-keys: passed-tests-xcode-27.2-
       - name: Unit tests
         run: mise run test:unit
       - name: Build

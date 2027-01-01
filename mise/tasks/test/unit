@@ -4,6 +4,6 @@ set -euo pipefail
 
 cd "$MISE_PROJECT_ROOT"
 tuist install
-# Always all tests: selective testing skips those that passed before. The list leaves out tests with arguments
+# Selective testing skips targets that have not changed since they passed. The list leaves out tests with arguments
 # unless they fail.
-tuist test UnitTests --no-selective-testing -- -derivedDataPath build/derived-data
+tuist test UnitTests -- -derivedDataPath build/derived-data
