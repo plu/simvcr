@@ -6,6 +6,16 @@ public enum Mode: String, Codable, Sendable {
   case record, replay
 }
 
+/// What replay does with a request that has no recorded response.
+public enum ReplayPolicy: Sendable {
+  /// Close the connection, as if the app were offline, and report it at the end. The test goes on.
+  case lenient
+  /// Answer with status 599 and fail the test.
+  case strict
+  /// Pass it on to the real server, and add it to the recording if the test passes.
+  case recordMissing
+}
+
 /// What simvcr changes in a simulator.
 public protocol SimulatorControlling: Sendable {
   func trust(certificate: URL, udid: String) async throws
@@ -48,6 +58,7 @@ public actor SessionManager {
   }
 
   public nonisolated let mode: Mode
+  public nonisolated let policy: ReplayPolicy
   private let store: RecordingStore
   private let rules: Rules
   private let authority: CertificateAuthority
@@ -56,22 +67,31 @@ public actor SessionManager {
   private let log: Log
   private var simulators: [String: Task<Simulator, any Error>] = [:]
   private var sessions: [String: Session] = [:]
-  /// Ended tests that wait for their result.
-  private var pending: [String: Recording] = [:]
+  /// Ended tests that wait for their result, with what to save if they pass. Nil if there is nothing new.
+  private var pending: [String: Recording?] = [:]
   /// Passed tests whose recordings could not be written.
   public private(set) var unsaved: [String] = []
+  public private(set) var runReport: RunReport
 
+  /// `policy` only matters for replay.
   public init(
-    mode: Mode, store: RecordingStore, authority: CertificateAuthority, client: HTTPClient,
-    control: any SimulatorControlling, log: @escaping Log = { _ in }
+    mode: Mode, policy: ReplayPolicy = .lenient, store: RecordingStore, authority: CertificateAuthority,
+    client: HTTPClient, control: any SimulatorControlling, log: @escaping Log = { _ in }
   ) throws {
     self.mode = mode
+    self.policy = policy
+    runReport = RunReport(mode: mode.rawValue)
     self.store = store
     self.authority = authority
     self.client = client
     self.control = control
     self.log = log
     rules = try Rules.load(from: store.directory)
+  }
+
+  /// Whether the UI test helper must report test results, because a passed test can change its recording.
+  public nonisolated var savesRecordings: Bool {
+    mode == .record || policy == .recordMissing
   }
 
   /// Returns the session's ID once the simulator's traffic goes to it.
@@ -88,7 +108,12 @@ public actor SessionManager {
       traffic = .recording(RecordingSession(client: client, rules: rules, log: log))
     case .replay:
       guard let recording = try store.load(test) else { throw NoRecording(test: test) }
-      traffic = .replaying(ReplaySession(recording: recording, rules: rules, log: log))
+      let misses: ReplaySession.MissHandling = switch policy {
+      case .lenient: .block
+      case .strict: .fail
+      case .recordMissing: .forward(RecordingSession(client: client, rules: rules, log: log))
+      }
+      traffic = .replaying(ReplaySession(recording: recording, rules: rules, misses: misses, log: log))
     }
     let simulator = try await simulator(udid)
     // Every time: a simulator that was restarted has lost the setting, and this starts the watch for losses.
@@ -112,12 +137,20 @@ public actor SessionManager {
     switch session.traffic {
     case let .recording(recording):
       let interactions = await recording.finish()
-      if !wasLost { pending[id] = Recording(test: session.test, interactions: interactions) }
+      if !wasLost { pending[id] = .some(Recording(test: session.test, interactions: interactions)) }
+      runReport.finished(session.test, action: .recorded, excluded: recording.excluded.all)
     case let .replaying(replaying):
       for interaction in replaying.player.unused {
         log("Not used by \(session.test): \(interaction.request.method) \(interaction.request.url)")
       }
-      unmatched = replaying.player.unmatched
+      let misses = replaying.player.unmatched
+      if case .fail = replaying.misses { unmatched = misses }
+      runReport.finished(
+        session.test, misses: misses, action: replaying.misses.action, excluded: replaying.excluded.all
+      )
+      let updated = await replaying.finish()
+      // The helper reports the result of every test, so each needs an entry, even without anything to save.
+      if policy == .recordMissing, !wasLost { pending[id] = .some(updated) }
     }
     // A new test may have started on this simulator while the last requests completed.
     if !sessions.values.contains(where: { $0.udid == session.udid }) {
@@ -132,9 +165,11 @@ public actor SessionManager {
     return FinishResult(unmatched: unmatched)
   }
 
-  /// Saves the recording of an ended session if its test passed. Returns false if there is no such recording.
+  /// Saves the recording of an ended session if its test passed and there is something to save. Returns false if
+  /// there is no such session.
   public func report(_ result: TestResult, id: String) throws -> Bool {
-    guard let recording = pending.removeValue(forKey: id) else { return false }
+    guard let entry = pending.removeValue(forKey: id) else { return false }
+    guard let recording = entry else { return true }
     let test = recording.test
     // A skipped test needs a recording too, or it could not start during replay.
     guard try result == .passed || (result == .skipped && store.load(test) == nil) else {
@@ -148,6 +183,7 @@ public actor SessionManager {
       log("Cannot save \(test): \(error)")
       throw error
     }
+    runReport.saved(test)
     log("Saved \(test): requests: \(recording.interactions.count)")
     return true
   }

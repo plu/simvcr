@@ -62,11 +62,32 @@ The order of query items, form fields and JSON keys does not matter. Headers are
 A response that broke off while recording breaks off again. One that was still open at the end of the test, such as an
 event stream, stays open.
 
-If there is no response left, the app gets status 599 and the test fails with a message like this:
+If there is no response left, because the request was never recorded or all its recordings are used, simvcr
+closes the connection, so the app sees it as offline. The test goes on, and simvcr lists these requests by host when
+it ends:
 
 ```
-simvcr has no response for GET https://api.example.com/users: all 3 recordings are already used
+simvcr: 14 requests in 3 of 20 tests had no recording:
+simvcr:   app-measurement.com: 12 requests blocked in 2 tests
+simvcr:   api.example.com: 2 requests blocked in 1 test
 ```
+
+That way a new SDK in the app does not break every test. Two options change it:
+
+- `simvcr replay --strict` answers such a request with status 599 and fails the test with a message like this:
+
+  ```
+  simvcr has no response for GET https://api.example.com/users: all 3 recordings are already used
+  ```
+
+- `simvcr replay --record-missing` passes such a request on to the real server and adds it to the test's recording
+  if the test passes. The rest still comes from the recording, so the network is needed only for what is new.
+
+### GitHub Actions
+
+When `GITHUB_ACTIONS` is `true`, simvcr adds a table of these requests by host to the job summary, and one
+annotation per host: a warning for blocked requests, an error with `--strict`, a notice with `--record-missing`. Query
+strings are left out of the summary.
 
 **Start every test from the same state.** If the app was logged in while recording but is not while replaying, it
 makes different requests.
@@ -80,7 +101,9 @@ makes different requests.
   "ignoreQueryItems": ["timestamp"],
   "ignoreBodyFields": ["requestId"],
   "redactHeaders": ["X-Api-Key"],
-  "ignoreHosts": ["*.apple.com", "*.apple", "*.icloud.com", "analytics.example.com"]
+  "includeHosts": ["*.example.com", "api.partner.com"],
+  "ignoreHosts": ["analytics.example.com"],
+  "placeholderImages": ["images.example.com"]
 }
 ```
 
@@ -89,9 +112,17 @@ makes different requests.
 - `redactHeaders` are saved as `REDACTED`. This always happens to `Authorization`, `Cookie` and cookie values.
   **URLs and bodies are saved as they are**, so check them for secrets, such as tokens in a query, before you commit
   recordings.
-- `ignoreHosts` are not recorded, and are blocked during replay without failing the test. The default is
-  the hosts that iOS contacts on its own: Apple's, and the phishing check of web views. Your list replaces the
-  default, which is in [Rules.swift](Sources/SimVCRCore/Rules.swift).
+- `includeHosts` are the only hosts that are recorded. Without it, every host is. The others still reach the server
+  while recording, so the app works, but they are not saved, and during replay they are blocked. They are not listed
+  one by one at the end, only counted by host, so you notice when an SDK starts talking to a new one.
+- `ignoreHosts` are not recorded either, even if they are included, and are blocked during replay without being
+  listed or counted. The default is the hosts that iOS contacts on its own: Apple's, and the phishing check of web
+  views. Your list replaces the default, which is in [Rules.swift](Sources/SimVCRCore/Rules.swift).
+- `placeholderImages` are hosts whose images are saved without their content, which keeps recordings small. Replay
+  sends a transparent PNG of one pixel instead. This applies to complete `2xx` responses with an `image/` type except
+  SVG. While recording, the app gets the real image.
+
+In host lists, `*.example.com` covers every subdomain of example.com, and `*` covers every host.
 
 ## Limits
 

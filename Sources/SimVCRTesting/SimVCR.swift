@@ -26,8 +26,8 @@ public enum SimVCR {
   }
 
   /// Call this in `setUp`, before the app is launched. When it returns, the simulator's traffic is being recorded or
-  /// replayed for this test. The end of the test is reported automatically. The test fails if the app made a request
-  /// that was not recorded.
+  /// replayed for this test. The end of the test is reported automatically. With `simvcr replay --strict`, the test
+  /// fails if the app made a request that was not recorded.
   ///
   /// - Parameter app: Terminated now and right after the test method, so that its requests cannot reach another test.
   ///   Leave it out for the target app of the UI test bundle.

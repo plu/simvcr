@@ -25,11 +25,13 @@ class SampleTestCase: XCTestCase {
     }
   }
 
+  /// `comparison` is `==`, or `MATCHES` for a regular expression.
   func expectResults(
-    _ expected: String, timeout: TimeInterval = 30, file: StaticString = #filePath, line: UInt = #line
+    _ expected: String, comparison: String = "==", timeout: TimeInterval = 30, file: StaticString = #filePath,
+    line: UInt = #line
   ) {
     let results = app.staticTexts["results"]
-    let matches = NSPredicate(format: "label == %@", expected)
+    let matches = NSPredicate(format: "label \(comparison) %@", expected)
     let expectation = XCTNSPredicateExpectation(predicate: matches, object: results)
     let outcome = XCTWaiter.wait(for: [expectation], timeout: timeout)
     XCTAssertEqual(outcome, .completed, "Got \"\(results.label)\"", file: file, line: line)
@@ -80,17 +82,31 @@ final class ResultTests: SampleTestCase {
   }
 }
 
-/// The integration script expects these to fail when they are told to misbehave.
+/// Makes a used-up and an unknown request when it is told to misbehave. The integration script expects it to fail
+/// with `MISBEHAVE=1` and `simvcr replay --strict`, and to pass otherwise.
 final class MisbehavingTests: SampleTestCase {
   func testMisbehaving() {
-    let misbehaves = ProcessInfo.processInfo.environment["MISBEHAVE"] == "1"
     app.buttons["Single"].tap()
     expectResults("/single 1")
-    if misbehaves {
+    switch ProcessInfo.processInfo.environment["MISBEHAVE"] {
+    case "1":
       app.buttons["Single"].tap()
       expectResults("/single 1, status 599")
       app.buttons["Unknown"].tap()
       expectResults("/single 1, status 599, status 599")
+    case "offline":
+      app.buttons["Single"].tap()
+      expectResults("/single 1, error -?[0-9]+", comparison: "MATCHES")
+      app.buttons["Unknown"].tap()
+      expectResults("/single 1, error -?[0-9]+, error -?[0-9]+", comparison: "MATCHES")
+    case "recorded":
+      // The server was started again for --record-missing, so it counts from 1 again.
+      app.buttons["Single"].tap()
+      expectResults("/single 1, /single 1")
+      app.buttons["Unknown"].tap()
+      expectResults("/single 1, /single 1, /unknown 1")
+    default:
+      break
     }
   }
 }

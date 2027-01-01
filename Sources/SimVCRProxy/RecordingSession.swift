@@ -19,6 +19,8 @@ public final class RecordingSession: TrafficSession {
     var task: Task<Void, Never>?
   }
 
+  /// Requests to hosts that are not in `includeHosts`. They reach the server, but are not saved.
+  public let excluded = HostTally()
   private let client: HTTPClient
   private let rules: Rules
   private let log: Log
@@ -31,7 +33,9 @@ public final class RecordingSession: TrafficSession {
   }
 
   public func handle(_ request: RecordedRequest, host: String, response: ResponseWriter) {
-    guard !rules.ignores(host: host) else {
+    let handling = rules.handling(of: host)
+    guard handling == .record else {
+      if handling == .exclude { excluded.add(host) }
       Task { await forward(request, to: response, entry: nil) }
       return
     }
@@ -70,6 +74,11 @@ public final class RecordingSession: TrafficSession {
           return Interaction(request: request, outcome: entry.outcome ?? .pending)
         }
         response.headers = redactor.redact(response.headers)
+        if let host = URLComponents(string: request.url)?.host, rules.usesPlaceholderImages(host: host),
+           PlaceholderImage.applies(to: response)
+        {
+          response = PlaceholderImage.strip(response)
+        }
         return Interaction(request: request, outcome: .response(response))
       }
     }
