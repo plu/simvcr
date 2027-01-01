@@ -38,6 +38,15 @@ if [ ! -d SimVCR.xcworkspace ]; then
   mise run generate
 fi
 
+# attachment <name>: prints simvcr's attachment in a result bundle, or nothing if there is none.
+attachment() {
+  local folder="$out/$1-attachments" file
+  xcrun xcresulttool export attachments --path "$out/$1.xcresult" --output-path "$folder" >/dev/null
+  file="$(jq -r '[.[].attachments[] | select(.suggestedHumanReadableName | startswith("simvcr-traffic"))][0]
+    | .exportedFileName // empty' "$folder/manifest.json")"
+  if [ -n "$file" ]; then cat "$folder/$file"; fi
+}
+
 step "Create a simulator: $device, iOS ${os:-newest}"
 # Some runtimes are for a single device type, so the version alone is not enough.
 runtime="$(xcrun simctl list runtimes -j | jq -r --arg os "$os" --arg device "$device" '
@@ -108,12 +117,14 @@ expect_failure teardown "Failed in tearDown" \
   "$simvcr" record --dir "$out/Recordings" -- bash -c 'ui_test teardown -parallel-testing-enabled NO -collect-test-diagnostics never "$only"'
 unset TEST_RUNNER_MISBEHAVE
 [ "$(shasum "$recording")" = "$before" ] || fail "the failed test replaced its recording"
+attachment teardown | grep -F "recorded by simvcr" || fail "the failed test has no attachment"
 
 step "Stop the server and replay"
 stop_server
 if nc -z 127.0.0.1 "$port"; then fail "the server is still running"; fi
 expect_success replay "$simvcr" replay --dir "$out/Recordings" -- \
   bash -c 'ui_test replay -parallel-testing-enabled NO'
+[ -z "$(attachment replay)" ] || fail "a passed test kept its attachment"
 
 step "Replay strictly with a used-up and an unknown request"
 only=-only-testing:SampleAppUITests/MisbehavingTests
@@ -122,6 +133,19 @@ export TEST_RUNNER_MISBEHAVE=1
 expect_failure misbehave "/single: the only recording is already used" \
   "$simvcr" replay --strict --dir "$out/Recordings" -- bash -c 'ui_test misbehave -parallel-testing-enabled NO -collect-test-diagnostics never "$only"'
 grep -qF "/unknown: never recorded" "$out/misbehave.log" || fail "the unknown request was not reported"
+traffic="$(attachment misbehave)"
+echo "$traffic"
+grep -qE "^!.*/unknown → never recorded$" <<<"$traffic" || fail "the attachment does not list the unknown request"
+
+step "Replay a test that fails because its request was blocked"
+# It waits for status 599, which only --strict sends.
+expect_failure blocked 'Got "/single 1, error' \
+  "$simvcr" replay --dir "$out/Recordings" -- bash -c 'ui_test blocked -parallel-testing-enabled NO -collect-test-diagnostics never "$only"'
+traffic="$(attachment blocked)"
+echo "$traffic"
+grep -qF "They were blocked" <<<"$traffic" || fail "the attachment does not say that requests were blocked"
+grep -qE "^!.*/single → the only recording is already used$" <<<"$traffic" \
+  || fail "the attachment does not list the blocked request"
 
 step "Replay with a used-up and an unknown request, which are blocked, and write a GitHub Actions summary"
 export TEST_RUNNER_MISBEHAVE=offline

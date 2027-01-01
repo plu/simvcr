@@ -32,6 +32,8 @@ public enum TestResult: String, Codable, Sendable {
 
 public struct FinishResult: Codable, Equatable, Sendable {
   public var unmatched: [Unmatched]
+  /// A `TrafficLog`, for the helper to attach to the test.
+  public var traffic: String
 }
 
 /// Starts and ends tests. Each simulator has its own proxy and at most one test at a time.
@@ -134,10 +136,12 @@ public actor SessionManager {
     guard let session = sessions.removeValue(forKey: id) else { return nil }
     let wasLost = await control.proxyWasLost(udid: session.udid)
     var unmatched: [Unmatched] = []
+    let traffic: TrafficLog
     switch session.traffic {
     case let .recording(recording):
-      let interactions = await recording.finish()
-      if !wasLost { pending[id] = .some(Recording(test: session.test, interactions: interactions)) }
+      let recorded = await Recording(test: session.test, interactions: recording.finish())
+      if !wasLost { pending[id] = .some(recorded) }
+      traffic = TrafficLog(recording: recorded, excluded: recording.excluded.all)
       runReport.finished(session.test, action: .recorded, excluded: recording.excluded.all)
     case let .replaying(replaying):
       for interaction in replaying.player.unused {
@@ -151,6 +155,11 @@ public actor SessionManager {
       let updated = await replaying.finish()
       // The helper reports the result of every test, so each needs an entry, even without anything to save.
       if policy == .recordMissing, !wasLost { pending[id] = .some(updated) }
+      let added = updated?.interactions.dropFirst(replaying.recording.interactions.count) ?? []
+      traffic = TrafficLog(
+        replaying: session.test, player: replaying.player, action: replaying.misses.action, added: Array(added),
+        excluded: replaying.excluded.all
+      )
     }
     // A new test may have started on this simulator while the last requests completed.
     if !sessions.values.contains(where: { $0.udid == session.udid }) {
@@ -162,7 +171,7 @@ public actor SessionManager {
         "The Mac's network settings changed during this test, so requests may have bypassed simvcr. Run it again."
       )
     }
-    return FinishResult(unmatched: unmatched)
+    return FinishResult(unmatched: unmatched, traffic: traffic.text)
   }
 
   /// Saves the recording of an ended session if its test passed and there is something to save. Returns false if

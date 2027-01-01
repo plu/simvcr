@@ -91,7 +91,8 @@ End:
     POST http://127.0.0.1:8973/v1/sessions/<session>/finish
     {}
 
-    200 {"unmatched": [{"method": "GET", "url": "https://...", "reason": "all 2 recordings used"}]}
+    200 {"unmatched": [{"method": "GET", "url": "https://...", "reason": "all 2 recordings used"}],
+         "traffic": "<text that the helper attaches to the test>"}
 
 Result, while recording:
 
