@@ -13,13 +13,14 @@ public final class ProxyServer: Sendable {
   private let session = Mutex<(any TrafficSession)?>(nil)
   private let server = Mutex<HTTPServer?>(nil)
   private let authority: CertificateAuthority
-  private let rules: Rules
+  /// Those of the latest test. They still count between tests.
+  private let rules: Mutex<Rules>
   private let log: Log
   private let rejected = Mutex<Set<String>>([])
 
   public init(authority: CertificateAuthority, rules: Rules = Rules(), log: @escaping Log = { _ in }) {
     self.authority = authority
-    self.rules = rules
+    self.rules = Mutex(rules)
     self.log = log
   }
 
@@ -35,7 +36,8 @@ public final class ProxyServer: Sendable {
   }
 
   /// Switches to another test. Connections of the previous one are closed.
-  public func setSession(_ new: (any TrafficSession)?) {
+  public func setSession(_ new: (any TrafficSession)?, rules newRules: Rules? = nil) {
+    if let newRules { rules.withLock { $0 = newRules } }
     session.withLock { $0 = new }
     server.withLock { $0 }?.closeConnections()
   }
@@ -46,7 +48,7 @@ public final class ProxyServer: Sendable {
 
   /// Once per origin, as apps tend to try again.
   private func reportRejection(of origin: String) {
-    guard let host = URLComponents(string: origin)?.host, !rules.ignores(host: host),
+    guard let host = URLComponents(string: origin)?.host, !rules.withLock({ $0.ignores(host: host) }),
           rejected.withLock({ $0.insert(origin).inserted }) else { return }
     log("The TLS connection to \(origin) was refused by the app. It may pin certificates.")
   }

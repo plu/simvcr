@@ -35,6 +35,14 @@ final class Signals: Sendable {
     return 0
   }
 
+  /// Ends `wait` as Ctrl-C does, once this process's input closes.
+  func followInput() {
+    DispatchQueue.global().async { [weak self] in
+      _ = try? FileHandle.standardInput.readToEnd()
+      self?.receive()
+    }
+  }
+
   func forward(to process: Process) {
     state.withLock { $0.process = process }
   }

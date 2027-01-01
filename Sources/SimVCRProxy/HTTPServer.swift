@@ -48,7 +48,19 @@ public final class HTTPServer: Sendable {
   /// Starts listening and returns the port. Port 0 picks a free one.
   @discardableResult
   public func start(port: Int = 0) async throws -> Int {
-    let channel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+    let channel = try await bootstrap().bind(host: "127.0.0.1", port: port).get()
+    listener.withLock { $0 = channel }
+    return channel.localAddress?.port ?? port
+  }
+
+  /// Starts listening on a socket that is already bound.
+  public func start(socket: Int32) async throws {
+    let channel = try await bootstrap().withBoundSocket(socket).get()
+    listener.withLock { $0 = channel }
+  }
+
+  private func bootstrap() -> ServerBootstrap {
+    ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
       .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
       .childChannelInitializer { [options, weak self] channel in
         self?.track(channel)
@@ -59,10 +71,6 @@ public final class HTTPServer: Sendable {
           try HTTPPipeline.add(to: channel, options: options, origin: nil)
         }
       }
-      .bind(host: "127.0.0.1", port: port)
-      .get()
-    listener.withLock { $0 = channel }
-    return channel.localAddress?.port ?? port
   }
 
   public func closeConnections() {

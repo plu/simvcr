@@ -9,7 +9,7 @@ struct SimVCRCommand: AsyncParsableCommand {
     commandName: "simvcr",
     abstract: "Records the network traffic of UI tests in the iOS Simulator and replays it offline.",
     version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown",
-    subcommands: [Record.self, Replay.self, Reset.self]
+    subcommands: [Record.self, Replay.self, Install.self, Uninstall.self, Reset.self, Launcher.self]
   )
 }
 
@@ -46,6 +46,25 @@ struct Replay: AsyncParsableCommand {
   }
 }
 
+struct Install: AsyncParsableCommand {
+  static let configuration = CommandConfiguration(
+    abstract: "Let tests from Xcode start simvcr by themselves. Needed once per Mac."
+  )
+
+  func run() async throws {
+    try await LaunchAgent().install()
+    log("Installed. Tests from Xcode now replay. To record them, run simvcr record in your project.")
+  }
+}
+
+struct Uninstall: AsyncParsableCommand {
+  static let configuration = CommandConfiguration(abstract: "Undo simvcr install.")
+
+  func run() async throws {
+    try await log(LaunchAgent().uninstall() ? "Uninstalled" : "It was not installed")
+  }
+}
+
 struct Reset: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     abstract: "Remove the proxy from a simulator, in case simvcr was killed before it could."
@@ -58,21 +77,43 @@ struct Reset: AsyncParsableCommand {
 }
 
 struct ServeOptions: ParsableArguments {
-  @Option(help: "The folder with the recordings.", completion: .directory) var dir: String
-  @Option(help: "The port the UI tests talk to.") var port = ControlServer.defaultPort
+  /// Only to say what replaced it.
+  @Option(help: .hidden) var dir: String?
+  @Option(help: """
+  The port the UI tests talk to. The default is a free one that they learn by themselves. With this option and \
+  without a command, they must set SIMVCR_PORT.
+  """)
+  var port: Int?
+  /// For the launcher: says the port on standard output and ends when standard input closes.
+  @Flag(help: .hidden) var launched = false
   @Argument(
     parsing: .postTerminator,
-    help: "A command to run, such as xcodebuild test. Without one, simvcr runs until you press Ctrl-C."
+    help: """
+    A command to run, such as xcodebuild test. Without one, simvcr serves tests from Xcode until you press Ctrl-C.
+    """
   )
   var command: [String] = []
+
+  func validate() throws {
+    guard dir == nil else {
+      throw ValidationError("""
+      --dir is gone, because the tests say where their recordings are. The default is Recordings next to the file \
+      that calls SimVCR.start. For another folder, use SimVCR.start(for: self, recordings: "…").
+      """)
+    }
+  }
 }
 
-private let log: Log = { message in
-  FileHandle.standardError.write(Data("simvcr: \(message)\n".utf8))
+/// Without a terminal, the time tells which test run a line belongs to.
+private let isInBackground = CommandLine.arguments.dropFirst().first == "launcher"
+  || CommandLine.arguments.contains("--launched")
+
+let log: Log = { message in
+  let time = isInBackground ? Date.now.formatted(.iso8601) + " " : ""
+  FileHandle.standardError.write(Data("\(time)simvcr: \(message)\n".utf8))
 }
 
 private func serve(_ mode: Mode, _ options: ServeOptions, policy: ReplayPolicy = .lenient) async throws {
-  let directory = URL(filePath: options.dir, directoryHint: .isDirectory).absoluteURL
   let environment = ProcessInfo.processInfo.environment
   // For servers that only this Mac can reach. The integration tests use both.
   let hosts = (environment["SIMVCR_HOSTS"] ?? "").split(separator: ",")
@@ -87,8 +128,7 @@ private func serve(_ mode: Mode, _ options: ServeOptions, policy: ReplayPolicy =
   let manager: SessionManager
   do {
     manager = try SessionManager(
-      mode: mode, policy: policy, store: RecordingStore(directory: directory),
-      authority: CertificateAuthority(directory: CertificateAuthority.defaultDirectory),
+      mode: mode, policy: policy, authority: CertificateAuthority(directory: CertificateAuthority.defaultDirectory),
       client: client, control: Simctl(), log: log
     )
   } catch {
@@ -96,18 +136,22 @@ private func serve(_ mode: Mode, _ options: ServeOptions, policy: ReplayPolicy =
     throw error
   }
   let server = ControlServer(manager: manager)
+  let port: Int
   do {
-    try await server.start(port: options.port)
+    port = try await server.start(port: options.port ?? 0)
   } catch {
     await manager.shutdown()
-    throw SimVCRError("Cannot listen on port \(options.port): \(error)")
+    throw SimVCRError("Cannot listen on port \(options.port ?? 0): \(error)")
   }
-  log("\(describe(mode, policy)) \(directory.path), port \(options.port)")
 
-  let signals = Signals()
   let status: Int32
   do {
-    status = try await options.command.isEmpty ? signals.wait() : runWrapped(options, signals)
+    if options.command.isEmpty, options.port == nil, !options.launched {
+      status = try await serveXcode(mode, policy, port: port)
+    } else {
+      log("\(describe(mode, policy)) on port \(port)")
+      status = try await serveKnownPort(options, port: port)
+    }
   } catch {
     await server.stop()
     await manager.shutdown()
@@ -121,12 +165,47 @@ private func serve(_ mode: Mode, _ options: ServeOptions, policy: ReplayPolicy =
   if !unsaved.isEmpty { throw SimVCRError("Not saved: \(unsaved.joined(separator: ", "))") }
 }
 
+/// Serves the tests that the launcher sends, until Ctrl-C.
+private func serveXcode(_ mode: Mode, _ policy: ReplayPolicy, port: Int) async throws -> Int32 {
+  let project = currentProject()
+  let registration = try await Registration(project: project, port: port, log: log)
+  defer { registration.cancel() }
+  let signals = Signals()
+  log(mode == .record
+    ? "Recording is on for tests in \(project.path). Press Ctrl-C to go back to replay."
+    : "\(describe(mode, policy)) for tests in \(project.path). Press Ctrl-C to stop.")
+  let status = await signals.wait()
+  if mode == .record { log("Recording is off.") }
+  return status
+}
+
+/// The Git repository that contains the current folder, or the folder itself.
+private func currentProject() -> URL {
+  let current = URL(filePath: FileManager.default.currentDirectoryPath, directoryHint: .isDirectory)
+  var folder = current
+  while folder.path != "/" {
+    // A file in worktrees and submodules.
+    if FileManager.default.fileExists(atPath: folder.appending(path: ".git").path) { return folder }
+    folder.deleteLastPathComponent()
+  }
+  return current
+}
+
+private func serveKnownPort(_ options: ServeOptions, port: Int) async throws -> Int32 {
+  let signals = Signals()
+  if options.launched {
+    FileHandle.standardOutput.write(Data("\(port)\n".utf8))
+    signals.followInput()
+  }
+  return try await options.command.isEmpty ? signals.wait() : runWrapped(options.command, port: port, signals)
+}
+
 private func describe(_ mode: Mode, _ policy: ReplayPolicy) -> String {
   switch (mode, policy) {
-  case (.record, _): "Recording to"
-  case (.replay, .lenient): "Replaying from"
-  case (.replay, .strict): "Strictly replaying from"
-  case (.replay, .recordMissing): "Replaying and recording what is missing in"
+  case (.record, _): "Recording"
+  case (.replay, .lenient): "Replaying"
+  case (.replay, .strict): "Strictly replaying"
+  case (.replay, .recordMissing): "Replaying and recording what is missing"
   }
 }
 
@@ -148,13 +227,13 @@ private func summarize(_ report: RunReport) {
 }
 
 /// Runs the wrapped command with this terminal and returns its status.
-private func runWrapped(_ options: ServeOptions, _ signals: Signals) async throws -> Int32 {
+private func runWrapped(_ command: [String], port: Int, _ signals: Signals) async throws -> Int32 {
   let process = Process()
   process.executableURL = URL(filePath: "/usr/bin/env")
-  process.arguments = options.command
+  process.arguments = command
   // xcodebuild passes TEST_RUNNER_X on to the test runner as X.
   process.environment = ProcessInfo.processInfo.environment
-    .merging(["TEST_RUNNER_SIMVCR_PORT": "\(options.port)"]) { $1 }
+    .merging(["TEST_RUNNER_SIMVCR_PORT": "\(port)"]) { $1 }
   signals.forward(to: process)
   try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
     process.terminationHandler = { _ in continuation.resume() }

@@ -107,13 +107,14 @@ let project = Project(
     macTarget(
       "SimVCRCoreTests",
       product: .unitTests,
-      sources: "Tests/SimVCRCoreTests/**",
+      // The UI test helper only builds for iOS, but this part of it can be tested here.
+      sources: ["Tests/SimVCRCoreTests/**", "Sources/SimVCRTesting/RecordingSeparation.swift"],
       dependencies: [.target(name: "SimVCRCore")]
     ),
     macTarget(
       "SimVCRProxyTests",
       product: .unitTests,
-      sources: "Tests/SimVCRProxyTests/**",
+      sources: ["Tests/SimVCRProxyTests/**", "Sources/SimVCRTesting/HelperProtocol.swift"],
       dependencies: [.target(name: "SimVCRProxy")]
     ),
     iOSTarget(

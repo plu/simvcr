@@ -12,6 +12,11 @@ out="$PWD/build/integration"
 simvcr="$PWD/build/bin/simvcr"
 port=8975 # The sample app uses it.
 slim="${SLIM_SIMULATORS:-false}"
+# A launcher of its own, so that the developer's stays as it is.
+export SIMVCR_LAUNCHER_LABEL=com.plunien.simvcr.integration SIMVCR_LAUNCHER_PORT=8983 SIMVCR_LAUNCHER_DIR="$out/launcher"
+export TEST_RUNNER_SIMVCR_LAUNCHER_PORT="$SIMVCR_LAUNCHER_PORT"
+# The sample app's tests pass it to SimVCR.start.
+export TEST_RUNNER_RECORDINGS_FOLDER="$out/Recordings"
 
 [ -x "$simvcr" ] || { echo "error: $simvcr not found. Run: mise run build" >&2; exit 1; }
 rm -rf "$out"
@@ -31,6 +36,7 @@ stop_server() {
 cleanup() {
   stop_server
   jobs -p | xargs kill 2>/dev/null || true
+  "$simvcr" uninstall >/dev/null 2>&1 || true
   if [ -n "$udid" ]; then xcrun simctl delete "$udid" || true; fi
 }
 trap cleanup EXIT
@@ -111,7 +117,7 @@ build/bin/simvcr-testserver "$port" "$out/server-ca" api.simvcr.test >"$out/serv
 server=$!
 for _ in $(seq 50); do nc -z 127.0.0.1 "$port" && break; sleep 0.1; done
 export SIMVCR_HOSTS="api.simvcr.test=127.0.0.1" SIMVCR_EXTRA_CA="$out/server-ca/ca.pem"
-expect_success record "$simvcr" record --dir "$out/Recordings" -- \
+expect_success record "$simvcr" record -- \
   bash -c 'ui_test record -parallel-testing-enabled NO'
 unset SIMVCR_HOSTS SIMVCR_EXTRA_CA
 (cd "$out/Recordings" && find . -name '*.json.gz' | sort)
@@ -124,7 +130,7 @@ only=-only-testing:SampleAppUITests/ResultTests/testFailingTearDown
 export only
 export TEST_RUNNER_MISBEHAVE=1
 expect_failure teardown "Failed in tearDown" \
-  "$simvcr" record --dir "$out/Recordings" -- bash -c 'ui_test teardown -parallel-testing-enabled NO -collect-test-diagnostics never "$only"'
+  "$simvcr" record -- bash -c 'ui_test teardown -parallel-testing-enabled NO -collect-test-diagnostics never "$only"'
 unset TEST_RUNNER_MISBEHAVE
 [ "$(shasum "$recording")" = "$before" ] || fail "the failed test replaced its recording"
 attachment teardown | grep -F "recorded by simvcr" || fail "the failed test has no attachment"
@@ -132,7 +138,7 @@ attachment teardown | grep -F "recorded by simvcr" || fail "the failed test has 
 step "Stop the server and replay"
 stop_server
 if nc -z 127.0.0.1 "$port"; then fail "the server is still running"; fi
-expect_success replay "$simvcr" replay --dir "$out/Recordings" -- \
+expect_success replay "$simvcr" replay -- \
   bash -c 'ui_test replay -parallel-testing-enabled NO'
 [ -z "$(attachment replay)" ] || fail "a passed test kept its attachment"
 
@@ -141,7 +147,7 @@ only=-only-testing:SampleAppUITests/MisbehavingTests
 export only
 export TEST_RUNNER_MISBEHAVE=1
 expect_failure misbehave "/single: the only recording is already used" \
-  "$simvcr" replay --strict --dir "$out/Recordings" -- bash -c 'ui_test misbehave -parallel-testing-enabled NO -collect-test-diagnostics never "$only"'
+  "$simvcr" replay --strict -- bash -c 'ui_test misbehave -parallel-testing-enabled NO -collect-test-diagnostics never "$only"'
 grep -qF "/unknown: never recorded" "$out/misbehave.log" || fail "the unknown request was not reported"
 traffic="$(attachment misbehave)"
 echo "$traffic"
@@ -150,7 +156,7 @@ grep -qE "^!.*/unknown → never recorded$" <<<"$traffic" || fail "the attachmen
 step "Replay a test that fails because its request was blocked"
 # It waits for status 599, which only --strict sends.
 expect_failure blocked 'Got "/single 1, error' \
-  "$simvcr" replay --dir "$out/Recordings" -- bash -c 'ui_test blocked -parallel-testing-enabled NO -collect-test-diagnostics never "$only"'
+  "$simvcr" replay -- bash -c 'ui_test blocked -parallel-testing-enabled NO -collect-test-diagnostics never "$only"'
 traffic="$(attachment blocked)"
 echo "$traffic"
 grep -qF "They were blocked" <<<"$traffic" || fail "the attachment does not say that requests were blocked"
@@ -164,7 +170,7 @@ export GITHUB_ACTIONS=true GITHUB_STEP_SUMMARY="$out/summary.md"
 # Keeps simvcr's output apart: annotations go to stdout, the summary to stderr.
 capture() { "$@" >"$out/offline-stdout.log" 2>"$out/offline-simvcr.log"; }
 expect_success offline capture \
-  "$simvcr" replay --dir "$out/Recordings" -- bash -c 'ui_test offline -parallel-testing-enabled NO "$only"'
+  "$simvcr" replay -- bash -c 'ui_test offline -parallel-testing-enabled NO "$only"'
 unset GITHUB_ACTIONS GITHUB_STEP_SUMMARY
 # URLSession tries a GET again when its connection is closed, so there are more than two.
 grep -qE "api.simvcr.test: [0-9]+ requests blocked in 1 test" "$out/offline-simvcr.log" \
@@ -180,16 +186,16 @@ build/bin/simvcr-testserver "$port" "$out/server-ca" api.simvcr.test >"$out/serv
 server=$!
 for _ in $(seq 50); do nc -z 127.0.0.1 "$port" && break; sleep 0.1; done
 export TEST_RUNNER_MISBEHAVE=recorded SIMVCR_HOSTS="api.simvcr.test=127.0.0.1" SIMVCR_EXTRA_CA="$out/server-ca/ca.pem"
-expect_success record-missing "$simvcr" replay --record-missing --dir "$out/Recordings" -- \
+expect_success record-missing "$simvcr" replay --record-missing -- \
   bash -c 'ui_test record-missing -parallel-testing-enabled NO "$only"'
 unset SIMVCR_HOSTS SIMVCR_EXTRA_CA
 stop_server
-expect_success replay-added "$simvcr" replay --strict --dir "$out/Recordings" -- \
+expect_success replay-added "$simvcr" replay --strict -- \
   bash -c 'ui_test replay-added -parallel-testing-enabled NO "$only"'
 unset TEST_RUNNER_MISBEHAVE
 
 step "Replay while the proxy is replaced, as when the Mac's network changes"
-"$simvcr" replay --dir "$out/Recordings" -- \
+"$simvcr" replay -- \
   bash -c 'ui_test replaced -parallel-testing-enabled NO -collect-test-diagnostics never "$only"' 2>"$out/replaced-simvcr.log" &
 running=$!
 until grep -q "Replaying Misbehaving" "$out/replaced-simvcr.log"; do
@@ -203,12 +209,16 @@ grep -qF "network settings changed during this test" "$out/replaced.log" || fail
 echo "failed as expected: the proxy was set again and the test failed"
 
 step "End simvcr with Ctrl-C and kill it"
+# session <port>: starts a test, as the helper does.
+session() {
+  curl -sf -H 'Content-Type: application/json' "http://127.0.0.1:$1/v1/sessions" -d "{\"protocol\": 1, \"pid\": $$,
+    \"udid\": \"$udid\", \"test\": \"MisbehavingTests/testMisbehaving\", \"directory\": \"$out/Recordings\"}"
+}
 for signal in INT KILL; do
-  "$simvcr" replay --dir "$out/Recordings" 2>/dev/null &
+  "$simvcr" replay --port 8984 2>/dev/null &
   running=$!
-  for _ in $(seq 50); do nc -z 127.0.0.1 8973 && break; sleep 0.1; done
-  curl -sf -H 'Content-Type: application/json' -o /dev/null http://127.0.0.1:8973/v1/sessions \
-    -d "{\"udid\": \"$udid\", \"test\": \"MisbehavingTests/testMisbehaving\"}"
+  for _ in $(seq 50); do nc -z 127.0.0.1 8984 && break; sleep 0.1; done
+  session 8984 >/dev/null
   [ "$(simulator_proxy get)" -ne 0 ] || fail "the proxy was not set"
   kill "-$signal" "$running"
   wait "$running" 2>/dev/null || [ "$signal" = KILL ] || fail "simvcr failed after Ctrl-C"
@@ -217,9 +227,154 @@ for signal in INT KILL; do
   echo "SIG$signal: the proxy is gone"
 done
 
-step "Run without simvcr"
-expect_failure not-running "Cannot reach simvcr on port 8973" ui_test not-running \
+step "Install the launcher"
+launcher_url="http://127.0.0.1:$SIMVCR_LAUNCHER_PORT/v1"
+post() { curl -sS --max-time 45 -H 'Content-Type: application/json' "$1" -d "$2"; }
+# server_for <folder>: the launcher's answer to tests whose source is in that folder.
+server_for() { post "$launcher_url/servers" "{\"protocol\": 1, \"pid\": $$, \"source\": \"$1\"}"; }
+port_for() { server_for "$1" | jq -er .port; }
+if "$simvcr" record --dir "$out/Recordings" 2>"$out/dir.log"; then fail "--dir is still accepted"; fi
+grep -qF "SimVCR.start" "$out/dir.log" || fail "simvcr did not say what replaces --dir"
+if "$simvcr" record 2>"$out/no-launcher.log"; then fail "record works without the launcher"; fi
+grep -qF "Run: simvcr install" "$out/no-launcher.log" || fail "record did not name simvcr install"
+"$simvcr" install
+"$simvcr" install
+launchctl print "gui/$(id -u)/$SIMVCR_LAUNCHER_LABEL" >/dev/null || fail "launchd does not know the launcher"
+
+step "Run tests as Xcode does, without starting simvcr"
+expect_success xcode ui_test xcode -parallel-testing-enabled NO
+expect_no_proxy() {
+  for _ in $(seq 50); do [ "$(simulator_proxy get)" -eq 0 ] && return; sleep 0.1; done
+  fail "$1"
+}
+expect_no_proxy "the proxy is still set after the tests"
+
+step "Stop the tests in the middle"
+ui_test stopped -parallel-testing-enabled NO -collect-test-diagnostics never &
+running=$!
+for _ in $(seq 600); do [ "$(simulator_proxy get)" -ne 0 ] && break; sleep 0.1; done
+[ "$(simulator_proxy get)" -ne 0 ] || fail "the tests did not start"
+pkill -INT -P "$running" xcodebuild || true
+pkill -KILL -f "$udid.*SampleAppUITests-Runner" || true
+wait "$running" && fail "the stopped tests passed"
+expect_no_proxy "the proxy is still set after the tests were stopped"
+
+step "Record one test from Xcode, then replay it"
+build/bin/simvcr-testserver "$port" "$out/server-ca" api.simvcr.test >"$out/server.log" 2>&1 &
+server=$!
+for _ in $(seq 50); do nc -z 127.0.0.1 "$port" && break; sleep 0.1; done
+SIMVCR_HOSTS="api.simvcr.test=127.0.0.1" SIMVCR_EXTRA_CA="$out/server-ca/ca.pem" \
+  "$simvcr" record 2>"$out/one.log" &
+switch=$!
+for _ in $(seq 100); do grep -qF "Recording is on" "$out/one.log" && break; sleep 0.1; done
+export TEST_RUNNER_RECORDINGS_FOLDER="$out/One"
+expect_success record-one ui_test record-one -parallel-testing-enabled NO "$only"
+[ -e "$out/One/MisbehavingTests/testMisbehaving.json.gz" ] || fail "the test was not recorded"
+expect_no_proxy "the proxy is still set while simvcr record waits"
+kill -INT "$switch"
+wait "$switch" || fail "simvcr record failed after Ctrl-C"
+
+step "Record into a folder for the device"
+# A new server, because it counts the requests.
+stop_server
+build/bin/simvcr-testserver "$port" "$out/server-ca" api.simvcr.test >"$out/server.log" 2>&1 &
+server=$!
+for _ in $(seq 50); do nc -z 127.0.0.1 "$port" && break; sleep 0.1; done
+case "$device" in iPad*) family=ipad ;; *) family=iphone ;; esac
+export TEST_RUNNER_SEPARATE=1 TEST_RUNNER_RECORDINGS_FOLDER="$out/Separate"
+SIMVCR_HOSTS="api.simvcr.test=127.0.0.1" SIMVCR_EXTRA_CA="$out/server-ca/ca.pem" \
+  expect_success separate "$simvcr" record -- bash -c 'ui_test separate -parallel-testing-enabled NO "$only"'
+unset TEST_RUNNER_SEPARATE
+[ -e "$out/Separate/$family/MisbehavingTests/testMisbehaving.json.gz" ] || fail "no recording for $family"
+stop_server
+
+export TEST_RUNNER_RECORDINGS_FOLDER="$out/One"
+expect_success replay-one ui_test replay-one -parallel-testing-enabled NO "$only"
+export TEST_RUNNER_RECORDINGS_FOLDER="$out/Nothing"
+expect_failure no-recording "$out/Nothing does not exist. Record it with: simvcr record." ui_test no-recording \
   -parallel-testing-enabled NO -collect-test-diagnostics never "$only"
+export TEST_RUNNER_RECORDINGS_FOLDER="$out/Recordings"
+
+step "Let the launcher start simvcr"
+# Not a folder in this repository: simvcr record would refuse to start while its tests run.
+launched="$(port_for /)"
+[ "$(port_for /)" = "$launched" ] || fail "the same version got another simvcr"
+session "$launched" | grep -q '"replay"' || fail "the launched simvcr does not replay"
+[ "$(simulator_proxy get)" -ne 0 ] || fail "the launched simvcr did not set the proxy"
+
+step "Kill the launcher: its simvcr ends, and the next request starts both again"
+kill_launcher() {
+  kill -KILL "$(launchctl print "gui/$(id -u)/$SIMVCR_LAUNCHER_LABEL" | awk '$1 == "pid" { print $3 }')"
+}
+kill_launcher
+for _ in $(seq 50); do [ "$(simulator_proxy get)" -eq 0 ] && break; sleep 0.1; done
+[ "$(simulator_proxy get)" -eq 0 ] || fail "the killed launcher left the proxy behind"
+if nc -z 127.0.0.1 "$launched"; then fail "the launched simvcr outlived the launcher"; fi
+port_for / >/dev/null || fail "the launcher did not come back"
+
+step "Turn recording on and off"
+# In a subfolder: it counts for the whole repository.
+(cd docs && exec "$simvcr" record 2>"$out/switch.log") &
+switch=$!
+for _ in $(seq 100); do grep -qF "Recording is on for tests in $PWD." "$out/switch.log" && break; sleep 0.1; done
+recorder="$(lsof -nP -a -p "$switch" -iTCP -sTCP:LISTEN -Fn | sed -n 's/^n127.0.0.1://p')"
+[ "$(port_for "$out")" = "$recorder" ] || fail "the tests do not reach simvcr record"
+[ "$(port_for /)" != "$recorder" ] || fail "tests outside the repository reach simvcr record"
+if "$simvcr" record 2>"$out/second.log"; then fail "a second simvcr record was accepted"; fi
+grep -qF "already runs" "$out/second.log" || fail "the second simvcr record was not explained"
+kill_launcher
+sleep 15 # It signs in every 5 seconds, and launchd may wait for 10 seconds.
+[ "$(port_for "$out")" = "$recorder" ] || fail "recording is off after the launcher was killed"
+kill -INT "$switch"
+wait "$switch" || fail "simvcr record failed after Ctrl-C"
+grep -qF "Recording is off." "$out/switch.log" || fail "simvcr record did not say that it is off"
+for _ in $(seq 20); do [ "$(port_for "$out")" != "$recorder" ] && break; sleep 0.1; done
+[ "$(port_for "$out")" != "$recorder" ] || fail "recording is still on"
+
+step "Use the simvcr that mise names for the project"
+mkdir -p "$out/mise" "$out/project-new" "$out/project-old" "$out/project-slow" "$out/project-stuck"
+cat >"$out/mise/mise" <<'EOF'
+#!/bin/bash
+case "$PWD" in
+  */project-new) echo "$(dirname "$0")/new-simvcr" ;;
+  */project-old) echo /usr/bin/false ;;
+  */project-slow) sleep 60; echo too late ;;
+  */project-stuck) echo "$(dirname "$0")/stuck-simvcr" ;;
+esac
+EOF
+printf '#!/bin/bash\ntouch "$(dirname "$0")/was-used"\nexec "%s" "$@"\n' "$simvcr" >"$out/mise/new-simvcr"
+printf '#!/bin/bash\nsleep 90\necho too late\n' >"$out/mise/stuck-simvcr"
+chmod +x "$out/mise/mise" "$out/mise/new-simvcr" "$out/mise/stuck-simvcr"
+PATH="$out/mise:$PATH" "$simvcr" install
+server_for "$out/project-new" | jq -er .port >/dev/null || fail "the simvcr of the project did not start"
+[ -e "$out/mise/was-used" ] || fail "the launcher did not use the simvcr of the project"
+server_for "$out/project-old" | jq -r .error | grep -qF "/usr/bin/false did not start" || fail "a simvcr that cannot be launched was not reported"
+# At the same time, because both wait for their time limit.
+server_for "$out/project-stuck" >"$out/stuck.json" &
+stuck=$!
+server_for "$out/project-slow" | jq -er .port >/dev/null || fail "a mise that hangs was not given up"
+wait "$stuck" || fail "a simvcr that hangs was not given up"
+jq -r .error "$out/stuck.json" | grep -qF "stuck-simvcr did not start" || fail "a simvcr that hangs was not reported"
+
+step "Uninstall the launcher"
+"$simvcr" uninstall
+if launchctl print "gui/$(id -u)/$SIMVCR_LAUNCHER_LABEL" >/dev/null 2>&1; then fail "launchd still knows the launcher"; fi
+[ ! -e "$out/launcher" ] || fail "the launcher is still there"
+
+step "Run without the launcher"
+expect_failure not-running "Run: simvcr install" ui_test not-running \
+  -parallel-testing-enabled NO -collect-test-diagnostics never "$only"
+
+step "Run two simvcr at once"
+# One inside the other, because a second simulator takes CI over ten minutes.
+at_once() {
+  [ "$TEST_RUNNER_SIMVCR_PORT" != "$outer" ] || { echo "error: both use port $outer" >"$out/at-once.log"; return 1; }
+  ui_test at-once -parallel-testing-enabled NO "$only"
+}
+export simvcr
+export -f at_once
+expect_success at-once "$simvcr" replay --strict -- \
+  bash -c 'outer="$TEST_RUNNER_SIMVCR_PORT" "$simvcr" replay --strict -- bash -c at_once'
 
 step "Replay on two simulators at once"
 # The tests wait for each other, so that both simulators are in use at the same time.
@@ -243,7 +398,7 @@ slim_clones() {
   done
 }
 if [ "$slim" = true ]; then slim_clones & fi
-expect_success parallel "$simvcr" replay --dir "$out/Recordings" -- \
+expect_success parallel "$simvcr" replay -- \
   bash -c 'ui_test parallel -parallel-testing-enabled YES -parallel-testing-worker-count 2 "$skip"'
 clones="$(grep -oE "Clone [0-9]+ of [^']*" "$out/parallel.log" | grep -oE 'Clone [0-9]+' | sort -u | wc -l | tr -d ' ')"
 [ "$clones" -ge 2 ] || fail "the tests ran on $clones clones, expected 2"

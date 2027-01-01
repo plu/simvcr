@@ -64,7 +64,7 @@ const current = computed(() => modes[mode.value]);
         <div aria-live="polite">
           <pre
             class="command"
-          ><code>simvcr {{ mode }} --dir Recordings -- xcodebuild test …</code></pre>
+          ><code>simvcr {{ mode }} -- xcodebuild test …</code></pre>
           <p class="note">{{ current.note }}</p>
         </div>
       </div>

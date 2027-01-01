@@ -17,7 +17,7 @@ test("long headings and command names stay out of the logo column", () => {
   for (const title of [
     "W".repeat(120),
     "Machine-wide compilation scheduling and memory budgets",
-    "simvcr record --dir Recordings",
+    "simvcr record -- xcodebuild test",
   ]) {
     const lines = wrapTitle(title);
     assert.ok(lines.length > 0);
