@@ -24,6 +24,7 @@ public final class Player: Sendable {
   private struct State {
     var remaining: [RequestKey: ArraySlice<Interaction>]
     var unmatched: [Unmatched] = []
+    var log: [TrafficLog.Entry] = []
   }
 
   private let rules: Rules
@@ -40,7 +41,10 @@ public final class Player: Sendable {
   public func next(for request: RecordedRequest) -> Playback {
     let key = RequestKey(request, rules: rules)
     return state.withLock { state in
-      if let interaction = state.remaining[key]?.popFirst() { return .play(interaction) }
+      if let interaction = state.remaining[key]?.popFirst() {
+        state.log.append(TrafficLog.Entry(interaction))
+        return .play(interaction)
+      }
       let reason = switch recordedCounts[key] {
       case nil: "never recorded"
       case 1: "the only recording is already used"
@@ -48,12 +52,18 @@ public final class Player: Sendable {
       }
       let miss = Unmatched(method: request.method, url: request.url, reason: reason)
       state.unmatched.append(miss)
+      state.log.append(TrafficLog.Entry(miss: reason, request))
       return .miss(miss)
     }
   }
 
   public var unmatched: [Unmatched] {
     state.withLock { $0.unmatched }
+  }
+
+  /// Every request so far, in order.
+  var log: [TrafficLog.Entry] {
+    state.withLock { $0.log }
   }
 
   public var unused: [Interaction] {

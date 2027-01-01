@@ -17,6 +17,8 @@ public enum SimVCR {
 
   private struct FinishResult: Decodable {
     var unmatched: [Unmatched]
+    /// Nil from a simvcr that is older than this helper.
+    var traffic: String?
   }
 
   private struct Unmatched: Decodable {
@@ -29,6 +31,9 @@ public enum SimVCR {
   /// replayed for this test. The end of the test is reported automatically. With `simvcr replay --strict`, the test
   /// fails if the app made a request that was not recorded.
   ///
+  /// A failed test gets an attachment, `simvcr-traffic.txt`, that lists the requests of the app and marks those
+  /// without a recording. By default they are blocked, which the failure itself does not mention.
+  ///
   /// - Parameter app: Terminated now and right after the test method, so that its requests cannot reach another test.
   ///   Leave it out for the target app of the UI test bundle.
   public static func start(for testCase: XCTestCase, app: XCUIApplication? = nil) throws {
@@ -39,20 +44,29 @@ public enum SimVCR {
     onMainThread { terminate(app) }
     let body = try JSONEncoder().encode(["udid": udid, "test": name(of: testCase)])
     let session: Session = try post("", body)
+    nonisolated(unsafe) let testCase = testCase
     if session.mode == "record" {
-      nonisolated(unsafe) let testCase = testCase
       onMainThread { ResultReporter.shared.add(session.id, for: testCase) }
     }
 
     testCase.addTeardownBlock {
       onMainThread { terminate(app) }
       let result: FinishResult = try post("/\(session.id)/finish", Data("{}".utf8))
+      if let traffic = result.traffic { attach(traffic, to: testCase) }
       // One failure for all: with `continueAfterFailure` off, only the first would be reported.
       if !result.unmatched.isEmpty {
         let requests = result.unmatched.map { "\($0.method) \($0.url): \($0.reason)" }
         XCTFail("simvcr has no response for " + requests.joined(separator: "\n"))
       }
     }
+  }
+
+  private static func attach(_ traffic: String, to testCase: XCTestCase) {
+    let attachment = XCTAttachment(data: Data(traffic.utf8), uniformTypeIdentifier: "public.plain-text")
+    attachment.name = "simvcr-traffic.txt"
+    // `tearDown` can still fail the test, so Xcode has to decide whether to keep it.
+    attachment.lifetime = .deleteOnSuccess
+    testCase.add(attachment)
   }
 
   @MainActor

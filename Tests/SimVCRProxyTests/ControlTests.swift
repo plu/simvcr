@@ -61,8 +61,12 @@ private struct Setup {
     return try (#require(json?["id"]), #require(json?["mode"]))
   }
 
+  func end(_ id: String) async throws -> FinishResult {
+    try await JSONDecoder().decode(FinishResult.self, from: Data(post("/\(id)/finish", "{}").body.utf8))
+  }
+
   func finish(_ id: String, _ result: String = "passed") async throws {
-    #expect(try await post("/\(id)/finish", "{}").body == #"{"unmatched":[]}"#)
+    #expect(try await end(id).unmatched.isEmpty)
     #expect(try await post("/\(id)/result", #"{"result": "\#(result)"}"#).status == 200)
   }
 
@@ -105,9 +109,9 @@ struct ControlTests {
     let id = try await player.start("A/testTwo")
     #expect(try await player.request(fixture.url).body == "1")
     #expect(try await player.request(fixture.url).status == 599)
-    let finish = try await player.post("/\(id)/finish", "{}")
-    let result = try JSONDecoder().decode(FinishResult.self, from: Data(finish.body.utf8))
+    let result = try await player.end(id)
     #expect(result.unmatched.map(\.reason) == ["the only recording is already used"])
+    #expect(result.traffic.contains("!  2 GET \(fixture.url)/ → the only recording is already used"))
     #expect(try await player.request(fixture.url).status == 503)
     try await player.stop()
     await fixture.cleanUp()
@@ -127,7 +131,9 @@ struct ControlTests {
     #expect(session.mode == "replay")
     #expect(try await player.request(fixture.url).body == "0")
     await #expect(throws: (any Error).self) { try await player.request(fixture.url + "/new?token=1") }
-    #expect(try await player.post("/\(session.id)/finish", "{}").body == #"{"unmatched":[]}"#)
+    let result = try await player.end(session.id)
+    #expect(result.unmatched.isEmpty)
+    #expect(result.traffic.contains("GET \(fixture.url)/new?token=1 → never recorded"))
     let report = await player.manager.runReport
     #expect(report.misses.map(\.action) == [.blocked])
     #expect(report.hosts.map(\.name) == ["api.test"])
@@ -154,7 +160,9 @@ struct ControlTests {
     #expect(try await player.request(fixture.url).body == "0")
     #expect(try await player.request(fixture.url).body == "2")
     #expect(try await player.request(fixture.url + "/new").body == "3")
-    try await player.finish(one.id)
+    let result = try await player.end(one.id)
+    #expect(result.traffic.contains("Answered by the real server:\n     GET \(fixture.url)/ → 200\n"))
+    #expect(try await player.post("/\(one.id)/result", #"{"result": "passed"}"#).status == 200)
     let two = try await player.start("A/testTwo")
     #expect(try await player.request(fixture.url).body == "1")
     try await player.finish(two)
@@ -171,7 +179,7 @@ struct ControlTests {
     #expect(try await strict.request(fixture.url).body == "0")
     #expect(try await strict.request(fixture.url).body == "2")
     #expect(try await strict.request(fixture.url + "/new").body == "3")
-    #expect(try await strict.post("/\(again)/finish", "{}").body == #"{"unmatched":[]}"#)
+    #expect(try await strict.end(again).unmatched.isEmpty)
     try await strict.stop()
     await fixture.cleanUp()
   }
