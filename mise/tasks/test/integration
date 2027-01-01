@@ -61,6 +61,15 @@ step "Build the sample app while the simulator starts"
 xcodebuild build-for-testing -quiet -workspace SimVCR.xcworkspace -scheme SampleApp \
   -destination "id=$udid"
 xcrun simctl bootstatus "$udid" >/dev/null
+# In the virtual machines of CI, the push service gets no certificate and tries again several times a second, forever.
+# The clones at the end still run it: they don't keep this setting.
+if [ "${CI:-}" = true ]; then
+  xcrun simctl spawn "$udid" launchctl disable system/com.apple.apsd
+  xcrun simctl spawn "$udid" launchctl bootout system/com.apple.apsd || true # It fails if the service is not loaded.
+  services="$(xcrun simctl spawn "$udid" launchctl list)"
+  if grep -qE 'com\.apple\.apsd$' <<<"$services"; then fail "the push service is still running"; fi
+  echo "stopped the push service"
+fi
 xcrun --sdk iphonesimulator clang -target arm64-apple-ios17.0-simulator \
   -isysroot "$(xcrun --sdk iphonesimulator --show-sdk-path)" -fobjc-arc -framework Foundation \
   Integration/simulator-proxy.m -o "$out/simulator-proxy"
