@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+#MISE description="Serve the documentation site while you edit it"
+set -euo pipefail
+
+cd "$MISE_PROJECT_ROOT/docs"
+aube install
+exec aube run docs:dev

@@ -1,6 +1,8 @@
 [tools]
 arbitre = "3.2.0"
+aube = "2.14.0"
 hk = "2.19.0"
+node = "26.15.1"
 swiftformat = "0.64.8"
 swiftlint = "0.65.1"
 tuist = "4.220.0"
