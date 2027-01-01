@@ -87,6 +87,9 @@ expect_failure() {
   echo "failed as expected: $message"
 }
 
+# Some runs below must fail. On GitHub Actions, simvcr would report them as errors of this job.
+unset GITHUB_ACTIONS GITHUB_STEP_SUMMARY
+
 step "Record against the local server"
 build/bin/simvcr-testserver "$port" "$out/server-ca" api.simvcr.test >"$out/server.log" 2>&1 &
 server=$!
