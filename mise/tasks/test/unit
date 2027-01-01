@@ -3,6 +3,7 @@
 set -euo pipefail
 
 cd "$MISE_PROJECT_ROOT"
-mise run generate
-xcodebuild test -quiet -workspace SimVCR.xcworkspace -scheme UnitTests \
-  -destination 'platform=macOS,arch=arm64' -derivedDataPath build/derived-data
+tuist install
+# Always all tests: selective testing skips those that passed before. The list leaves out tests with arguments
+# unless they fail.
+tuist test UnitTests --no-selective-testing -- -derivedDataPath build/derived-data

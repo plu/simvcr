@@ -85,7 +85,7 @@ struct ControlTests {
     try await Fixture { _, response, index in response.send(status: 200, body: Data("\(index)".utf8)) }
   }
 
-  @Test func `s are recorded and replayed separately`() async throws {
+  @Test func `each test is recorded and replayed separately`() async throws {
     let fixture = try await fixture()
     let recorder = try await Setup(.record, fixture)
     for test in ["A/testOne", "A/testTwo"] {
