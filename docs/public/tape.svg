@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 260" role="img" aria-label="A video cassette in the shape of an iPhone">
+  <style>
+    .reel { animation: turn 6s linear infinite }
+    @keyframes turn { to { transform: rotate(360deg) } }
+    @media (prefers-reduced-motion: reduce) { .reel { animation: none } }
+  </style>
+  <g>
+    <path fill="#b9bdd0" d="M104 2h34v8h-34zM156 2h52v8h-52zM220 2h52v8h-52zM150 250h76v8h-76z"/>
+    <rect x="4" y="6" width="512" height="248" rx="54" fill="#d9dcea"/>
+    <rect x="10" y="12" width="500" height="236" rx="48" fill="#15151f"/>
+    <clipPath id="screen"><rect x="24" y="26" width="472" height="208" rx="35"/></clipPath>
+    <g clip-path="url(#screen)">
+      <path fill="#fff6e3" d="M24 26h472v208H24z"/>
+      <path fill="#ff4b3e" d="M24 168h472v17H24z"/>
+      <path fill="#ff9f1c" d="M24 185h472v17H24z"/>
+      <path fill="#ffd23f" d="M24 202h472v32H24z"/>
+    </g>
+    <path stroke="#c9bfae" stroke-width="3" d="M92 52h336"/>
+    <rect x="36" y="93" width="22" height="74" rx="11" fill="#15151f"/>
+    <circle cx="47" cy="109" r="5" fill="#ff4b3e"/>
+    <rect x="92" y="70" width="336" height="120" rx="22" fill="#15151f"/>
+    <clipPath id="window"><rect x="100" y="78" width="320" height="104" rx="15"/></clipPath>
+    <g clip-path="url(#window)"><path fill="#2b2b3d" d="M100 78h320v104H100z"/><g transform="translate(168 130)">
+      <circle r="66" fill="#4a2f2a"/><circle r="59" fill="none" stroke="#6b463c" stroke-width="2"/>
+      <g class="reel"><circle r="27" fill="#fff"/><g fill="#15151f"><path d="M-4.5-25h9v11h-9z" transform="rotate(0)"/><path d="M-4.5-25h9v11h-9z" transform="rotate(60)"/><path d="M-4.5-25h9v11h-9z" transform="rotate(120)"/><path d="M-4.5-25h9v11h-9z" transform="rotate(180)"/><path d="M-4.5-25h9v11h-9z" transform="rotate(240)"/><path d="M-4.5-25h9v11h-9z" transform="rotate(300)"/></g><circle r="9" fill="#15151f"/></g>
+    </g><g transform="translate(352 130)">
+      <circle r="42" fill="#4a2f2a"/><circle r="35" fill="none" stroke="#6b463c" stroke-width="2"/>
+      <g class="reel"><circle r="27" fill="#fff"/><g fill="#15151f"><path d="M-4.5-25h9v11h-9z" transform="rotate(0)"/><path d="M-4.5-25h9v11h-9z" transform="rotate(60)"/><path d="M-4.5-25h9v11h-9z" transform="rotate(120)"/><path d="M-4.5-25h9v11h-9z" transform="rotate(180)"/><path d="M-4.5-25h9v11h-9z" transform="rotate(240)"/><path d="M-4.5-25h9v11h-9z" transform="rotate(300)"/></g><circle r="9" fill="#15151f"/></g>
+    </g></g>
+  </g>
+</svg>
