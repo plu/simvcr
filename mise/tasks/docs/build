@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+#MISE description="Build the documentation site and check its links"
+set -euo pipefail
+
+cd "$MISE_PROJECT_ROOT/docs"
+aube install --frozen-lockfile
+aube run docs:build

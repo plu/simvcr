@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 @testable import SimVCRCore
 import Testing
 
@@ -88,6 +89,13 @@ final class StorageTests {
     #expect(rules.handling(of: "sdk.example") == .exclude)
     #expect(Rules().handling(of: "sdk.example") == .record)
     #expect(Rules(includeHosts: ["*"], ignoreHosts: []).handling(of: "init.itunes.apple.com") == .record)
+  }
+
+  @Test func `the placeholder is an image that can be decoded`() throws {
+    let source = try #require(CGImageSourceCreateWithData(PlaceholderImage.png as CFData, nil))
+    let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+    #expect(image.width == 256)
+    #expect(image.height == 256)
   }
 
   @Test func `placeholders replace bitmaps of the listed hosts only`() {

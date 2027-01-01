@@ -6,4 +6,4 @@ cd "$MISE_PROJECT_ROOT"
 tuist install
 # Selective testing skips targets that have not changed since they passed. The list leaves out tests with arguments
 # unless they fail.
-tuist test UnitTests -- -derivedDataPath build/derived-data
+tuist test UnitTests

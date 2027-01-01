@@ -32,7 +32,7 @@ struct HostRuleTests {
     await fixture.cleanUp()
   }
 
-  @Test func `images of placeholder hosts are saved without content and replayed as a tiny PNG`() async throws {
+  @Test func `images of placeholder hosts are saved without content and replayed as the placeholder`() async throws {
     let jpeg = Data(repeating: 0xFF, count: 50000)
     let fixture = try await Fixture { request, response, _ in
       if request.url.hasSuffix(".jpg") {

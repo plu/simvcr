@@ -3,11 +3,15 @@
 set -euo pipefail
 
 cd "$MISE_PROJECT_ROOT"
-mise run generate
 # TUIST_MARKETING_VERSION sets the version; without it, it is 0.0.0.
-xcodebuild build -quiet -workspace SimVCR.xcworkspace -scheme simvcr -configuration Release \
-  -destination 'platform=macOS,arch=arm64' -derivedDataPath build/derived-data ARCHS=arm64
+mise run generate
+arguments=(-workspace SimVCR.xcworkspace -scheme simvcr -configuration Release
+  -destination 'platform=macOS,arch=arm64' ARCHS=arm64)
+xcodebuild build -quiet "${arguments[@]}"
+products="$(xcodebuild -showBuildSettings -json "${arguments[@]}" 2>/dev/null | jq -er '.[0].buildSettings.BUILT_PRODUCTS_DIR')"
 mkdir -p build/bin
-cp build/derived-data/Build/Products/Release/simvcr build/bin/simvcr
-cp build/derived-data/Build/Products/Release/simvcr_testserver build/bin/simvcr-testserver
-build/bin/simvcr --version
+cp "$products/simvcr" build/bin/simvcr
+cp "$products/simvcr_testserver" build/bin/simvcr-testserver
+version="$(build/bin/simvcr --version)"
+echo "$version"
+[ "$version" = "${TUIST_MARKETING_VERSION:-0.0.0}" ] || { echo "error: the executable has the wrong version" >&2; exit 1; }

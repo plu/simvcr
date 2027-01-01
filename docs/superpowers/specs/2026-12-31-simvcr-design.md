@@ -202,9 +202,6 @@ The executable is arm64 only, needs macOS 26 or later, and is signed ad hoc. Tha
 mise; a copy downloaded with a browser would be stopped by Gatekeeper. Developer ID signing and
 notarization can be added later without changing the asset.
 
-The repository is private for now, under the MIT license. Until it is public, installing needs a GitHub token that can
-read it, and releases have no attestation, which GitHub offers for private repositories only on Enterprise Cloud.
-
 ## Left to the builder
 
 Module layout, the HTTP library (SwiftNIO expected), and the exact JSON field names in recordings.

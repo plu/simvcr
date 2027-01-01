@@ -2,10 +2,8 @@ import Foundation
 
 /// Stands in for images whose content was not saved, see `Rules.placeholderImages`.
 public enum PlaceholderImage {
-  /// A transparent PNG of one pixel.
-  public static let png = Data(
-    base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
-  ) ?? Data()
+  /// The simvcr logo, a PNG of 256 x 256 pixels.
+  public static let png = Data(base64Encoded: base64, options: .ignoreUnknownCharacters) ?? Data()
 
   /// Complete, successful responses with a bitmap. SVG is text that apps parse, so it is kept.
   public static func applies(to response: RecordedResponse) -> Bool {

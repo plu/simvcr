@@ -104,7 +104,7 @@ jobs:
           mkdir -p build/package
           cp -R Package.swift Sources build/package
           cd build/package
-          xcodebuild build -quiet -scheme simvcr -destination "generic/platform=iOS Simulator" -derivedDataPath derived-data
+          xcodebuild build -quiet -scheme simvcr -destination "generic/platform=iOS Simulator"
       - name: Integration tests
         run: mise run test:integration
         env:

@@ -45,7 +45,7 @@ xcrun simctl boot "$udid"
 step "Build the sample app while the simulator starts"
 [ -d SimVCR.xcworkspace ] || mise run generate
 xcodebuild build-for-testing -quiet -workspace SimVCR.xcworkspace -scheme SampleApp \
-  -destination "id=$udid" -derivedDataPath build/derived-data-ios
+  -destination "id=$udid"
 xcrun simctl bootstatus "$udid" >/dev/null
 xcrun --sdk iphonesimulator clang -target arm64-apple-ios17.0-simulator \
   -isysroot "$(xcrun --sdk iphonesimulator --show-sdk-path)" -fobjc-arc -framework Foundation \
@@ -53,16 +53,15 @@ xcrun --sdk iphonesimulator clang -target arm64-apple-ios17.0-simulator \
 simulator_proxy() { xcrun simctl spawn "$udid" "$out/simulator-proxy" "$@"; }
 
 # ui_test <name> <xcodebuild arguments...>: prints the command that runs the UI tests.
-xctestrun="$(find build/derived-data-ios/Build/Products -name '*.xctestrun' -print -quit)"
 ui_test() {
   local name="$1"
   shift
-  xcodebuild test-without-building -xctestrun "$xctestrun" -destination "id=$udid" \
+  xcodebuild test-without-building -workspace SimVCR.xcworkspace -scheme SampleApp -destination "id=$udid" \
     -test-timeouts-enabled YES -default-test-execution-time-allowance 600 \
     -resultBundlePath "$out/$name.xcresult" "$@" >"$out/$name.log" 2>&1
 }
 export -f ui_test
-export xctestrun udid out
+export udid out
 
 # expect_success <name> <command...> and expect_failure <name> <message> <command...>
 expect_success() {
