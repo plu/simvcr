@@ -32,6 +32,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Before the simulator starts: on a CI runner, the two together take minutes longer.
+if [ ! -d SimVCR.xcworkspace ]; then
+  step "Generate the workspace"
+  mise run generate
+fi
+
 step "Create a simulator: $device, iOS ${os:-newest}"
 # Some runtimes are for a single device type, so the version alone is not enough.
 runtime="$(xcrun simctl list runtimes -j | jq -r --arg os "$os" --arg device "$device" '
@@ -43,7 +49,6 @@ udid="$(xcrun simctl create "simvcr integration" "$device" "$runtime")"
 xcrun simctl boot "$udid"
 
 step "Build the sample app while the simulator starts"
-[ -d SimVCR.xcworkspace ] || mise run generate
 xcodebuild build-for-testing -quiet -workspace SimVCR.xcworkspace -scheme SampleApp \
   -destination "id=$udid"
 xcrun simctl bootstatus "$udid" >/dev/null
@@ -64,6 +69,7 @@ export -f ui_test
 export udid out
 
 # expect_success <name> <command...> and expect_failure <name> <message> <command...>
+# Runs that must fail use -collect-test-diagnostics never. Otherwise Xcode spends time on collecting over 100 MB each.
 expect_success() {
   local name="$1"
   shift
@@ -99,7 +105,7 @@ only=-only-testing:SampleAppUITests/ResultTests/testFailingTearDown
 export only
 export TEST_RUNNER_MISBEHAVE=1
 expect_failure teardown "Failed in tearDown" \
-  "$simvcr" record --dir "$out/Recordings" -- bash -c 'ui_test teardown -parallel-testing-enabled NO "$only"'
+  "$simvcr" record --dir "$out/Recordings" -- bash -c 'ui_test teardown -parallel-testing-enabled NO -collect-test-diagnostics never "$only"'
 unset TEST_RUNNER_MISBEHAVE
 [ "$(shasum "$recording")" = "$before" ] || fail "the failed test replaced its recording"
 
@@ -114,13 +120,13 @@ only=-only-testing:SampleAppUITests/MisbehavingTests
 export only
 export TEST_RUNNER_MISBEHAVE=1
 expect_failure misbehave "/single: the only recording is already used" \
-  "$simvcr" replay --dir "$out/Recordings" -- bash -c 'ui_test misbehave -parallel-testing-enabled NO "$only"'
+  "$simvcr" replay --dir "$out/Recordings" -- bash -c 'ui_test misbehave -parallel-testing-enabled NO -collect-test-diagnostics never "$only"'
 grep -qF "/unknown: never recorded" "$out/misbehave.log" || fail "the unknown request was not reported"
 unset TEST_RUNNER_MISBEHAVE
 
 step "Replay while the proxy is replaced, as when the Mac's network changes"
 "$simvcr" replay --dir "$out/Recordings" -- \
-  bash -c 'ui_test replaced -parallel-testing-enabled NO "$only"' 2>"$out/replaced-simvcr.log" &
+  bash -c 'ui_test replaced -parallel-testing-enabled NO -collect-test-diagnostics never "$only"' 2>"$out/replaced-simvcr.log" &
 running=$!
 until grep -q "Replaying Misbehaving" "$out/replaced-simvcr.log"; do
   kill -0 "$running" 2>/dev/null || fail "simvcr ended early, see $out/replaced-simvcr.log"
@@ -148,7 +154,8 @@ for signal in INT KILL; do
 done
 
 step "Run without simvcr"
-expect_failure not-running "Cannot reach simvcr on port 8973" ui_test not-running -parallel-testing-enabled NO "$only"
+expect_failure not-running "Cannot reach simvcr on port 8973" ui_test not-running \
+  -parallel-testing-enabled NO -collect-test-diagnostics never "$only"
 
 step "Replay on two simulators at once"
 # The tests wait for each other, so that both simulators are in use at the same time.
