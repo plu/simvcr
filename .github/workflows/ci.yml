@@ -6,6 +6,9 @@ on:
   push:
     branches: [main]
   workflow_call:
+    secrets:
+      FNOX_AGE_KEY:
+        required: false
 
 # A newer push to the same PR or branch supersedes the running checks.
 # In a call from Release, github.workflow is "Release", so a push to main never cancels a release.
@@ -50,17 +53,30 @@ jobs:
       - name: Version
         if: github.ref_type == 'tag'
         run: echo "TUIST_MARKETING_VERSION=${GITHUB_REF_NAME#v}" >> "${GITHUB_ENV}"
-      # Which test targets have passed. Tuist skips them until they or their dependencies change.
-      - name: Cache passed tests
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/tuist/SelectiveTests
-          key: passed-tests-xcode-27.2-${{ github.sha }}
-          restore-keys: passed-tests-xcode-27.2-
+      # fnox.toml has the token, encrypted. Pull requests from forks get no key and build everything from source.
+      - name: Tuist token
+        run: |
+          if [ -z "${FNOX_AGE_KEY}" ]; then
+            echo "::notice::No FNOX_AGE_KEY, so the Tuist cache is not used."
+            exit 0
+          fi
+          token="$(fnox get -P ci TUIST_TOKEN)"
+          echo "::add-mask::${token}"
+          echo "TUIST_TOKEN=${token}" >> "${GITHUB_ENV}"
+        env:
+          FNOX_AGE_KEY: ${{ secrets.FNOX_AGE_KEY }}
+      # First, so that the steps below already use what this builds.
+      - name: Fill the Tuist cache
+        if: github.ref == 'refs/heads/main' && env.TUIST_TOKEN != ''
+        run: mise run cache:warm
+      # With the token, Tuist skips test targets that have not changed since they passed.
       - name: Unit tests
         run: mise run test:unit
       - name: Build
         run: mise run build
+        env:
+          # Releases are compiled completely from source.
+          CACHE_PROFILE: ${{ github.ref_type == 'tag' && 'none' || 'only-external' }}
       # A tar file, because artifacts lose the execute permission.
       - name: Pack
         run: tar -czf bin.tar.gz -C build/bin simvcr simvcr-testserver

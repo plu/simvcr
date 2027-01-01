@@ -1,6 +1,7 @@
 [tools]
 arbitre = "3.2.0"
 aube = "2.14.0"
+fnox = "1.59.0"
 hk = "2.19.0"
 node = "26.15.1"
 swiftformat = "0.64.8"
