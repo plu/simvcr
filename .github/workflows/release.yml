@@ -37,6 +37,8 @@ jobs:
   ci:
     needs: check
     uses: ./.github/workflows/ci.yml
+    secrets:
+      FNOX_AGE_KEY: ${{ secrets.FNOX_AGE_KEY }}
 
   publish:
     name: Publish

@@ -4,7 +4,8 @@ set -euo pipefail
 
 cd "$MISE_PROJECT_ROOT"
 # TUIST_MARKETING_VERSION sets the version; without it, it is 0.0.0.
-mise run generate
+# CACHE_PROFILE=none compiles the packages too, as releases do, instead of using the Tuist cache.
+mise run generate --configuration Release --cache-profile "${CACHE_PROFILE:-only-external}"
 arguments=(-workspace SimVCR.xcworkspace -scheme simvcr -configuration Release
   -destination 'platform=macOS,arch=arm64' ARCHS=arm64)
 xcodebuild build -quiet "${arguments[@]}"

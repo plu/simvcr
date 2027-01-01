@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+#MISE description="Build the packages and upload them to the Tuist cache (CI does this on main)"
+set -euo pipefail
+
+cd "$MISE_PROJECT_ROOT"
+tuist install
+# The unit tests use Debug and the executable uses Release. This command ignores the default profile in Tuist.swift.
+for configuration in Debug Release; do
+  tuist cache warm --cache-profile only-external --configuration "$configuration" "$@"
+done

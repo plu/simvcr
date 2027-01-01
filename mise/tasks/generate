@@ -4,4 +4,4 @@ set -euo pipefail
 
 cd "$MISE_PROJECT_ROOT"
 tuist install
-tuist generate --no-open
+tuist generate --no-open "$@"
