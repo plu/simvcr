@@ -36,11 +36,11 @@ private struct Setup {
   let base: String
   let udid = UUID().uuidString
 
-  init(_ mode: Mode, _ fixture: Fixture) async throws {
+  init(_ mode: Mode, _ fixture: Fixture, policy: ReplayPolicy = .strict) async throws {
     self.fixture = fixture
     manager = try SessionManager(
-      mode: mode, store: RecordingStore(directory: fixture.directory), authority: fixture.proxyAuthority,
-      client: fixture.upstreamClient(), control: simulators
+      mode: mode, policy: policy, store: RecordingStore(directory: fixture.directory),
+      authority: fixture.proxyAuthority, client: fixture.upstreamClient(), control: simulators
     )
     server = ControlServer(manager: manager)
     base = try await "http://127.0.0.1:\(server.start(port: 0))/v1/sessions"
@@ -51,10 +51,14 @@ private struct Setup {
   }
 
   func start(_ test: String = "LoginTests/testLogin", udid: String? = nil) async throws -> String {
+    try await startSession(test, udid: udid).id
+  }
+
+  func startSession(_ test: String, udid: String? = nil) async throws -> (id: String, mode: String) {
     let reply = try await post("", #"{"udid": "\#(udid ?? self.udid)", "test": "\#(test)"}"#)
     let json = try JSONSerialization.jsonObject(with: Data(reply.body.utf8)) as? [String: String]
     #expect(reply.status == 201, "\(reply.body)")
-    return try #require(json?["id"])
+    return try (#require(json?["id"]), #require(json?["mode"]))
   }
 
   func finish(_ id: String, _ result: String = "passed") async throws {
@@ -66,9 +70,10 @@ private struct Setup {
     let ports = simulators.ports.withLock { $0 }
     let port = try #require(ports[udid ?? self.udid])
     let app = fixture.app(proxyPort: port)
-    let reply = try await app.send(url)
+    let reply: Result<Reply, any Error>
+    do { reply = try await .success(app.send(url)) } catch { reply = .failure(error) }
     try await app.shutdown()
-    return reply
+    return try reply.get()
   }
 
   func stop() async throws {
@@ -104,6 +109,87 @@ struct ControlTests {
     let result = try JSONDecoder().decode(FinishResult.self, from: Data(finish.body.utf8))
     #expect(result.unmatched.map(\.reason) == ["the only recording is already used"])
     #expect(try await player.request(fixture.url).status == 503)
+    try await player.stop()
+    await fixture.cleanUp()
+  }
+
+  @Test func `lenient replay blocks a request without a recording and does not fail the test`() async throws {
+    let fixture = try await fixture()
+    let recorder = try await Setup(.record, fixture)
+    let id = try await recorder.start("A/testOne")
+    _ = try await recorder.request(fixture.url)
+    try await recorder.finish(id)
+    try await recorder.stop()
+    await fixture.upstream.stop()
+
+    let player = try await Setup(.replay, fixture, policy: .lenient)
+    let session = try await player.startSession("A/testOne")
+    #expect(session.mode == "replay")
+    #expect(try await player.request(fixture.url).body == "0")
+    await #expect(throws: (any Error).self) { try await player.request(fixture.url + "/new?token=1") }
+    #expect(try await player.post("/\(session.id)/finish", "{}").body == #"{"unmatched":[]}"#)
+    let report = await player.manager.runReport
+    #expect(report.misses.map(\.action) == [.blocked])
+    #expect(report.hosts.map(\.name) == ["api.test"])
+    #expect(report.hosts.first?.endpoints.map(\.name) == ["GET \(fixture.url)/new"])
+    try await player.stop()
+    await fixture.cleanUp()
+  }
+
+  @Test func `record-missing adds new requests to the recording of a passed test`() async throws {
+    let fixture = try await fixture()
+    let store = RecordingStore(directory: fixture.directory)
+    let recorder = try await Setup(.record, fixture)
+    for test in ["A/testOne", "A/testTwo"] {
+      let id = try await recorder.start(test)
+      _ = try await recorder.request(fixture.url)
+      try await recorder.finish(id)
+    }
+    try await recorder.stop()
+    let untouched = try #require(try store.load("A/testTwo"))
+
+    let player = try await Setup(.replay, fixture, policy: .recordMissing)
+    let one = try await player.startSession("A/testOne")
+    #expect(one.mode == "record")
+    #expect(try await player.request(fixture.url).body == "0")
+    #expect(try await player.request(fixture.url).body == "2")
+    #expect(try await player.request(fixture.url + "/new").body == "3")
+    try await player.finish(one.id)
+    let two = try await player.start("A/testTwo")
+    #expect(try await player.request(fixture.url).body == "1")
+    try await player.finish(two)
+    #expect(await player.manager.runReport.saved == ["A/testOne"])
+    try await player.stop()
+
+    let urls = try store.load("A/testOne")?.interactions.map(\.request.url)
+    #expect(urls == [fixture.url + "/", fixture.url + "/", fixture.url + "/new"])
+    #expect(try store.load("A/testTwo") == untouched)
+    await fixture.upstream.stop()
+
+    let strict = try await Setup(.replay, fixture)
+    let again = try await strict.start("A/testOne")
+    #expect(try await strict.request(fixture.url).body == "0")
+    #expect(try await strict.request(fixture.url).body == "2")
+    #expect(try await strict.request(fixture.url + "/new").body == "3")
+    #expect(try await strict.post("/\(again)/finish", "{}").body == #"{"unmatched":[]}"#)
+    try await strict.stop()
+    await fixture.cleanUp()
+  }
+
+  @Test func `record-missing keeps the recording of a failed test`() async throws {
+    let fixture = try await fixture()
+    let store = RecordingStore(directory: fixture.directory)
+    let recorder = try await Setup(.record, fixture)
+    try await recorder.finish(recorder.start())
+    try await recorder.stop()
+    let old = try store.load("LoginTests/testLogin")
+
+    let player = try await Setup(.replay, fixture, policy: .recordMissing)
+    let id = try await player.start()
+    _ = try await player.request(fixture.url)
+    try await player.finish(id, "failed")
+    #expect(try store.load("LoginTests/testLogin") == old)
+    #expect(await player.manager.runReport.misses.map(\.action) == [.recorded])
     try await player.stop()
     await fixture.cleanUp()
   }

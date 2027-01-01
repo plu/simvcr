@@ -51,7 +51,27 @@ async function renderIco(input, output) {
   );
 }
 
+// The image that replay sends instead of images that were not saved. It is part of the simvcr executable.
+async function renderPlaceholder(input, output) {
+  const png = await sharp(resolve(root, input), { density: 288 })
+    .resize(256, 256)
+    .png({ palette: true, colours: 16, dither: 0, effort: 10, compressionLevel: 9 })
+    .toBuffer();
+  const lines = png.toString("base64").match(/.{1,112}/g);
+  writeFileSync(
+    resolve(root, output),
+    `// Made from ${input} by docs/scripts/render-icons.mjs. Do not edit.
+extension PlaceholderImage {
+  static let base64 = """
+${lines.map((line) => `  ${line}`).join("\n")}
+  """
+}
+`,
+  );
+}
+
 await Promise.all([
+  renderPlaceholder("assets/placeholder.svg", "Sources/SimVCRCore/PlaceholderImageData.swift"),
   renderPng("docs/public/favicon.svg", "docs/public/android-chrome-192x192.png", 192),
   renderPng("docs/public/favicon.svg", "docs/public/android-chrome-512x512.png", 512),
   renderPng("docs/public/favicon.svg", "docs/public/apple-touch-icon.png", 180),

@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 @testable import SimVCRCore
 import Testing
 
@@ -75,6 +76,43 @@ final class StorageTests {
     #expect(!rules.ignores(host: "sub.exact.com"))
     #expect(Rules().ignores(host: "token.safebrowsing.apple"))
     #expect(!Rules().ignores(host: "maps.googleapis.com"))
+  }
+
+  @Test func `only included hosts are recorded, and ignored hosts win`() throws {
+    let file = directory.appending(path: "simvcr.json")
+    let json = #"{"includeHosts": ["*.shop.test", "api.test"], "ignoreHosts": ["ads.shop.test"]}"#
+    try Data(json.utf8).write(to: file)
+    let rules = try Rules.load(from: directory)
+    #expect(rules.handling(of: "www.shop.test") == .record)
+    #expect(rules.handling(of: "API.test") == .record)
+    #expect(rules.handling(of: "ads.shop.test") == .ignore)
+    #expect(rules.handling(of: "sdk.example") == .exclude)
+    #expect(Rules().handling(of: "sdk.example") == .record)
+    #expect(Rules(includeHosts: ["*"], ignoreHosts: []).handling(of: "init.itunes.apple.com") == .record)
+  }
+
+  @Test func `the placeholder is an image that can be decoded`() throws {
+    let source = try #require(CGImageSourceCreateWithData(PlaceholderImage.png as CFData, nil))
+    let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+    #expect(image.width == 256)
+    #expect(image.height == 256)
+  }
+
+  @Test func `placeholders replace bitmaps of the listed hosts only`() {
+    let rules = Rules(placeholderImages: ["img.test"])
+    #expect(rules.usesPlaceholderImages(host: "IMG.test"))
+    #expect(!rules.usesPlaceholderImages(host: "api.test"))
+    #expect(Rules(placeholderImages: ["*"]).usesPlaceholderImages(host: "api.test"))
+    func response(_ type: String, status: Int = 200, ending: RecordedResponse.Ending = .complete) -> RecordedResponse {
+      RecordedResponse(status: status, headers: [Header("Content-Type", type)], body: Data("x".utf8), ending: ending)
+    }
+    #expect(PlaceholderImage.applies(to: response("image/jpeg")))
+    #expect(PlaceholderImage.applies(to: response("IMAGE/webp")))
+    #expect(!PlaceholderImage.applies(to: response("image/svg+xml")))
+    #expect(!PlaceholderImage.applies(to: response("application/json")))
+    #expect(!PlaceholderImage.applies(to: response("image/jpeg", status: 404)))
+    #expect(!PlaceholderImage.applies(to: response("image/jpeg", ending: .broken)))
+    #expect(PlaceholderImage.strip(response("image/jpeg")).body.isEmpty)
   }
 
   @Test func `credentials are redacted`() {

@@ -17,25 +17,58 @@ public struct Rules: Equatable, Sendable {
   public var ignoreBodyFields: Set<String>
   /// Headers whose values are not saved, on top of the built-in ones. Lowercase.
   public var redactHeaders: Set<String>
-  /// Hosts that are neither saved nor reported. `*.example.com` covers every subdomain.
+  /// The only hosts that are saved, or nil for all. The others are not reported one by one.
+  public var includeHosts: [String]?
+  /// Hosts that are neither saved nor reported, even if they are included. `*.example.com` covers every subdomain.
   public var ignoreHosts: [String]
+  /// Hosts whose images are saved without their content. Replay answers with a tiny image instead.
+  public var placeholderImages: [String]
+
+  /// What simvcr does with the requests to a host.
+  public enum HostHandling: Equatable, Sendable {
+    case record
+    /// In `ignoreHosts`.
+    case ignore
+    /// Not in `includeHosts`. Not recorded either, but counted, so that new hosts show up.
+    case exclude
+  }
 
   public init(
     ignoreQueryItems: Set<String> = [],
     ignoreBodyFields: Set<String> = [],
     redactHeaders: Set<String> = [],
-    ignoreHosts: [String] = Rules.defaultIgnoredHosts
+    includeHosts: [String]? = nil,
+    ignoreHosts: [String] = Rules.defaultIgnoredHosts,
+    placeholderImages: [String] = []
   ) {
     self.ignoreQueryItems = ignoreQueryItems
     self.ignoreBodyFields = ignoreBodyFields
     self.redactHeaders = Set(redactHeaders.map { $0.lowercased() })
+    self.includeHosts = includeHosts?.map { $0.lowercased() }
     self.ignoreHosts = ignoreHosts.map { $0.lowercased() }
+    self.placeholderImages = placeholderImages.map { $0.lowercased() }
+  }
+
+  public func handling(of host: String) -> HostHandling {
+    if Self.matches(host, ignoreHosts) { return .ignore }
+    if let includeHosts, !Self.matches(host, includeHosts) { return .exclude }
+    return .record
   }
 
   public func ignores(host: String) -> Bool {
+    handling(of: host) != .record
+  }
+
+  public func usesPlaceholderImages(host: String) -> Bool {
+    Self.matches(host, placeholderImages)
+  }
+
+  /// `*` matches every host, `*.example.com` every subdomain of example.com.
+  private static func matches(_ host: String, _ patterns: [String]) -> Bool {
     let host = host.lowercased()
-    return ignoreHosts.contains { pattern in
-      pattern.hasPrefix("*.") ? host.hasSuffix(pattern.dropFirst()) : host == pattern
+    return patterns.contains { pattern in
+      if pattern == "*" { return true }
+      return pattern.hasPrefix("*.") ? host.hasSuffix(pattern.dropFirst()) : host == pattern
     }
   }
 
@@ -60,7 +93,7 @@ public struct Rules: Equatable, Sendable {
 
 extension Rules: Decodable {
   private enum CodingKeys: String, CodingKey, CaseIterable {
-    case ignoreQueryItems, ignoreBodyFields, redactHeaders, ignoreHosts
+    case ignoreQueryItems, ignoreBodyFields, redactHeaders, includeHosts, ignoreHosts, placeholderImages
   }
 
   public init(from decoder: any Decoder) throws {
@@ -69,7 +102,9 @@ extension Rules: Decodable {
       ignoreQueryItems: container.decodeIfPresent(Set<String>.self, forKey: .ignoreQueryItems) ?? [],
       ignoreBodyFields: container.decodeIfPresent(Set<String>.self, forKey: .ignoreBodyFields) ?? [],
       redactHeaders: container.decodeIfPresent(Set<String>.self, forKey: .redactHeaders) ?? [],
-      ignoreHosts: container.decodeIfPresent([String].self, forKey: .ignoreHosts) ?? Self.defaultIgnoredHosts
+      includeHosts: container.decodeIfPresent([String].self, forKey: .includeHosts),
+      ignoreHosts: container.decodeIfPresent([String].self, forKey: .ignoreHosts) ?? Self.defaultIgnoredHosts,
+      placeholderImages: container.decodeIfPresent([String].self, forKey: .placeholderImages) ?? []
     )
   }
 }

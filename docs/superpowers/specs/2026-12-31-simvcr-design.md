@@ -13,7 +13,9 @@ see `WKWebView` traffic.
 - The app under test is not changed. Only the UI test target gets a helper.
 - `URLSession` (including background sessions) and `WKWebView` are covered.
 - Each test can be recorded and replayed alone, in any order, and in parallel with others.
-- A request that has no recorded response fails the test and is named in the failure.
+- A request that has no recorded response is blocked, as if the app were offline, and listed by host when simvcr
+  ends, and in the job summary on GitHub Actions. With `replay --strict` it fails the test and is named in the
+  failure; with `replay --record-missing` it goes to the real server and is added to the recording.
 - `mise use github:plu/simvcr` installs a ready-built command-line tool.
 - CI proves record and replay on GitHub's own macOS runners.
 

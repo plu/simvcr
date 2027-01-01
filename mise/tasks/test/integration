@@ -115,13 +115,43 @@ if nc -z 127.0.0.1 "$port"; then fail "the server is still running"; fi
 expect_success replay "$simvcr" replay --dir "$out/Recordings" -- \
   bash -c 'ui_test replay -parallel-testing-enabled NO'
 
-step "Replay with a used-up and an unknown request"
+step "Replay strictly with a used-up and an unknown request"
 only=-only-testing:SampleAppUITests/MisbehavingTests
 export only
 export TEST_RUNNER_MISBEHAVE=1
 expect_failure misbehave "/single: the only recording is already used" \
-  "$simvcr" replay --dir "$out/Recordings" -- bash -c 'ui_test misbehave -parallel-testing-enabled NO -collect-test-diagnostics never "$only"'
+  "$simvcr" replay --strict --dir "$out/Recordings" -- bash -c 'ui_test misbehave -parallel-testing-enabled NO -collect-test-diagnostics never "$only"'
 grep -qF "/unknown: never recorded" "$out/misbehave.log" || fail "the unknown request was not reported"
+
+step "Replay with a used-up and an unknown request, which are blocked, and write a GitHub Actions summary"
+export TEST_RUNNER_MISBEHAVE=offline
+: >"$out/summary.md"
+export GITHUB_ACTIONS=true GITHUB_STEP_SUMMARY="$out/summary.md"
+# Keeps simvcr's output apart: annotations go to stdout, the summary to stderr.
+capture() { "$@" >"$out/offline-stdout.log" 2>"$out/offline-simvcr.log"; }
+expect_success offline capture \
+  "$simvcr" replay --dir "$out/Recordings" -- bash -c 'ui_test offline -parallel-testing-enabled NO "$only"'
+unset GITHUB_ACTIONS GITHUB_STEP_SUMMARY
+# URLSession tries a GET again when its connection is closed, so there are more than two.
+grep -qE "api.simvcr.test: [0-9]+ requests blocked in 1 test" "$out/offline-simvcr.log" \
+  || fail "simvcr did not list the blocked requests, see $out/offline-simvcr.log"
+grep -qE '^\| `api.simvcr.test` \| [0-9]+ \| 1 \| blocked \|$' "$out/summary.md" \
+  || fail "no job summary, see $out/summary.md"
+grep -qE "^::warning title=simvcr::api.simvcr.test: [0-9]+ requests" "$out/offline-stdout.log" \
+  || fail "no annotation, see $out/offline-stdout.log"
+echo "blocked and reported"
+
+step "Record what is missing against a new server, then replay it strictly"
+build/bin/simvcr-testserver "$port" "$out/server-ca" api.simvcr.test >"$out/server.log" 2>&1 &
+server=$!
+for _ in $(seq 50); do nc -z 127.0.0.1 "$port" && break; sleep 0.1; done
+export TEST_RUNNER_MISBEHAVE=recorded SIMVCR_HOSTS="api.simvcr.test=127.0.0.1" SIMVCR_EXTRA_CA="$out/server-ca/ca.pem"
+expect_success record-missing "$simvcr" replay --record-missing --dir "$out/Recordings" -- \
+  bash -c 'ui_test record-missing -parallel-testing-enabled NO "$only"'
+unset SIMVCR_HOSTS SIMVCR_EXTRA_CA
+stop_server
+expect_success replay-added "$simvcr" replay --strict --dir "$out/Recordings" -- \
+  bash -c 'ui_test replay-added -parallel-testing-enabled NO "$only"'
 unset TEST_RUNNER_MISBEHAVE
 
 step "Replay while the proxy is replaced, as when the Mac's network changes"

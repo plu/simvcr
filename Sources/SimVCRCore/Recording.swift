@@ -61,12 +61,17 @@ public struct RecordedResponse: Codable, Equatable, Sendable {
   public var headers: [Header]
   public var body: Data
   public var ending: Ending
+  /// True if the image was not saved, and replay sends `PlaceholderImage.png`. Left out of the file otherwise.
+  public var placeholder: Bool?
 
-  public init(status: Int, headers: [Header] = [], body: Data = Data(), ending: Ending = .complete) {
+  public init(
+    status: Int, headers: [Header] = [], body: Data = Data(), ending: Ending = .complete, placeholder: Bool? = nil
+  ) {
     self.status = status
     self.headers = headers
     self.body = body
     self.ending = ending
+    self.placeholder = placeholder
   }
 }
 

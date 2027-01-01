@@ -46,7 +46,9 @@ public struct ControlServer: Sendable {
       if request.method == "POST", path == ["v1", "sessions"] {
         let start = try JSONDecoder().decode(StartRequest.self, from: request.body)
         let id = try await manager.start(test: start.test, udid: start.udid)
-        response.send(status: 201, json: StartResponse(id: id, mode: manager.mode))
+        // The helper reports the result only for `record`, and that is what a recording that may change needs.
+        let mode: Mode = manager.savesRecordings ? .record : .replay
+        response.send(status: 201, json: StartResponse(id: id, mode: mode))
       } else if request.method == "POST", path.count == 4, path[..<2] == ["v1", "sessions"], path[3] == "finish" {
         guard let result = try await manager.finish(id: String(path[2])) else {
           return response.send(status: 404, json: ["error": "No such session"])

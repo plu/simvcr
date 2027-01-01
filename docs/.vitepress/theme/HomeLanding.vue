@@ -13,7 +13,7 @@ const modes = {
     label: "Replay",
     display: "PLAY ▶",
     network: "NO NETWORK",
-    note: "Every response comes from the recordings. A request that was not recorded fails the test.",
+    note: "Every response comes from the recordings. A request that was not recorded is blocked and listed at the end.",
   },
 };
 type Mode = keyof typeof modes;
@@ -89,13 +89,14 @@ const current = computed(() => modes[mode.value]);
         <a :href="withBase('/replay')">See how requests are matched</a>
       </article>
       <article>
-        <h2>Gaps fail the test</h2>
+        <h2>Gaps are blocked and listed</h2>
         <p>
-          simvcr forwards nothing during replay. If a request has no recording,
-          the test fails and names the method and URL.
+          If a request has no recording, the app sees it as offline, and simvcr
+          lists it by host at the end. With <code>--strict</code> it fails the
+          test, with <code>--record-missing</code> it is recorded.
         </p>
         <a :href="withBase('/replay#when-there-is-no-response-left')"
-          >Read the failure message</a
+          >See what happens to gaps</a
         >
       </article>
       <article>
