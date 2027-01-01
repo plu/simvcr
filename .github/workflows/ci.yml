@@ -23,7 +23,7 @@ defaults:
 jobs:
   lint:
     name: Lint
-    runs-on: macos-26
+    runs-on: nscloud-macos-tahoe-arm64-6x14
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -33,19 +33,24 @@ jobs:
 
   build:
     name: Build and unit tests
-    # GitHub's image with Xcode 27; the macos-26 image stops at Xcode 26.
-    runs-on: xcode-27
+    runs-on: nscloud-macos-goldengate-arm64-6x14
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Show the image
+        run: |
+          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
+          sw_vers
+          ls -d /Applications/Xcode*.app
+          xcrun simctl list runtimes
       - name: Select Xcode 27.2
         run: sudo xcode-select -s /Applications/Xcode_27.2.app
       - name: Cache Swift packages
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: Tuist/.build
-          key: tuist-packages-${{ runner.os }}-${{ hashFiles('Tuist/Package.resolved', 'Tuist/Package.swift') }}
-          restore-keys: tuist-packages-${{ runner.os }}-
+          key: tuist-packages-namespace-${{ runner.os }}-${{ hashFiles('Tuist/Package.resolved', 'Tuist/Package.swift') }}
+          restore-keys: tuist-packages-namespace-${{ runner.os }}-
       - uses: jdx/mise-action@186c1e6956aee58542de6e7351b962c1cfdb5f59 # v5.9.0
       - name: Version
         if: github.ref_type == 'tag'
@@ -55,8 +60,8 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/tuist/SelectiveTests
-          key: passed-tests-xcode-27.2-${{ github.sha }}
-          restore-keys: passed-tests-xcode-27.2-
+          key: passed-tests-namespace-xcode-27.2-${{ github.sha }}
+          restore-keys: passed-tests-namespace-xcode-27.2-
       - name: Unit tests
         run: mise run test:unit
       - name: Build
@@ -80,18 +85,24 @@ jobs:
       matrix:
         # The proxy setting is private API, so both iOS versions are tested, with the same executable.
         include:
-          - { ios: "27.2", runner: xcode-27, xcode: "27.2" }
-          - { ios: "26.5", runner: macos-26, xcode: "26.6" }
+          - { ios: "27.2", runner: nscloud-macos-goldengate-arm64-6x14, xcode: "27.2" }
+          - { ios: "26.5", runner: nscloud-macos-tahoe-arm64-6x14, xcode: "26.6" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Show the image
+        run: |
+          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
+          sw_vers
+          ls -d /Applications/Xcode*.app
+          xcrun simctl list runtimes
       - name: Select Xcode ${{ matrix.xcode }}
         run: sudo xcode-select -s "/Applications/Xcode_${{ matrix.xcode }}.app"
       - name: Cache Swift packages
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: Tuist/.build
-          key: tuist-packages-${{ runner.os }}-${{ hashFiles('Tuist/Package.resolved', 'Tuist/Package.swift') }}
-          restore-keys: tuist-packages-${{ runner.os }}-
+          key: tuist-packages-namespace-${{ runner.os }}-${{ hashFiles('Tuist/Package.resolved', 'Tuist/Package.swift') }}
+          restore-keys: tuist-packages-namespace-${{ runner.os }}-
       - uses: jdx/mise-action@186c1e6956aee58542de6e7351b962c1cfdb5f59 # v5.9.0
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
