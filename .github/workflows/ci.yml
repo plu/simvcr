@@ -98,6 +98,8 @@ jobs:
         include:
           - { ios: "27.2", runner: xcode-27, xcode: "27.2" }
           - { ios: "26.5", runner: macos-26, xcode: "26.6" }
+    env:
+      MISE_ENV: ci # Adds simslim, from mise.ci.toml.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Select Xcode ${{ matrix.xcode }}
@@ -125,6 +127,7 @@ jobs:
         run: mise run test:integration
         env:
           SIMULATOR_OS: ${{ matrix.ios }}
+          SLIM_SIMULATORS: true
       - name: Upload the results
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
