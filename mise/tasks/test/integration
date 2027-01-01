@@ -3,12 +3,15 @@
 set -euo pipefail
 
 # SIMULATOR and SIMULATOR_OS choose the simulator. It is created for this run and deleted afterwards.
+# SLIM_SIMULATORS=true turns off iOS services that the tests don't need, with simslim. Only for CI: while two
+# simulators run, it changes each simulator that Xcode clones, also for other projects.
 cd "$MISE_PROJECT_ROOT"
 device="${SIMULATOR:-iPhone 17}"
 os="${SIMULATOR_OS:-}" # Empty means the newest.
 out="$PWD/build/integration"
 simvcr="$PWD/build/bin/simvcr"
 port=8975 # The sample app uses it.
+slim="${SLIM_SIMULATORS:-false}"
 
 [ -x "$simvcr" ] || { echo "error: $simvcr not found. Run: mise run build" >&2; exit 1; }
 rm -rf "$out"
@@ -55,12 +58,16 @@ runtime="$(xcrun simctl list runtimes -j | jq -r --arg os "$os" --arg device "$d
 [ -n "$runtime" ] || fail "no installed iOS ${os:-} runtime supports $device"
 echo "$runtime"
 udid="$(xcrun simctl create "simvcr integration" "$device" "$runtime")"
+# Before the first boot, this only writes a file that launchd reads when it starts. On a booted simulator it takes
+# a launchctl call per service or another boot.
+if [ "$slim" = true ]; then simslim on "$udid" --no-boot; fi
 xcrun simctl boot "$udid"
 
 step "Build the sample app while the simulator starts"
 xcodebuild build-for-testing -quiet -workspace SimVCR.xcworkspace -scheme SampleApp \
   -destination "id=$udid"
 xcrun simctl bootstatus "$udid" >/dev/null
+if [ "$slim" = true ]; then simslim verify "$udid"; fi
 xcrun --sdk iphonesimulator clang -target arm64-apple-ios17.0-simulator \
   -isysroot "$(xcrun --sdk iphonesimulator --show-sdk-path)" -fobjc-arc -framework Foundation \
   Integration/simulator-proxy.m -o "$out/simulator-proxy"
@@ -221,6 +228,21 @@ export skip=-skip-testing:SampleAppUITests/SystemProcessTests/testBackgroundDown
 xcrun simctl shutdown "$udid"
 mkdir "$out/meeting-point"
 export TEST_RUNNER_MEETING_POINT="$out/meeting-point"
+# Clones don't keep simslim's settings, so this copies them to each clone before it boots. "simslim watch" also stops
+# services of clones that already run, and then xcodebuild can lose the connection to them.
+slim_clones() {
+  local settings=/private/var/tmp/com.apple.CoreSimulator.SimDevice. folder clone
+  while sleep 0.1; do
+    for folder in "$HOME"/Library/Developer/XCTestDevices/*-*-*/; do
+      clone="$(basename "$folder")"
+      if [ ! -d "$folder" ] || [ -e "$settings$clone/disabled.plist" ]; then continue; fi
+      mkdir -p "$settings$clone"
+      cp "$settings$udid/disabled.plist" "$settings$clone/disabled.plist"
+      echo "slimmed the clone $clone"
+    done
+  done
+}
+if [ "$slim" = true ]; then slim_clones & fi
 expect_success parallel "$simvcr" replay --dir "$out/Recordings" -- \
   bash -c 'ui_test parallel -parallel-testing-enabled YES -parallel-testing-worker-count 2 "$skip"'
 clones="$(grep -oE "Clone [0-9]+ of [^']*" "$out/parallel.log" | grep -oE 'Clone [0-9]+' | sort -u | wc -l | tr -d ' ')"

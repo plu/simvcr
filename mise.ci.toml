@@ -1,0 +1,3 @@
+# Only for CI's integration tests, which set MISE_ENV=ci. Without that, mise ignores this file.
+[tools]
+"github:MobAI-App/simslim" = { version = "0.19.2", os = ["macos"] }
