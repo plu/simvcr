@@ -66,12 +66,14 @@ release is one file.
 
 ## Commands
 
-    simvcr record --dir Recordings [-- xcodebuild test ...]
-    simvcr replay --dir Recordings [-- xcodebuild test ...]
+    simvcr record [-- xcodebuild test ...]
+    simvcr replay [-- xcodebuild test ...]
+    simvcr install
+    simvcr uninstall
     simvcr reset <udid>
 
-With a command after `--`, simvcr runs it and exits with its status. Without one it keeps running, for
-tests started from Xcode. `reset` clears a proxy that was left behind.
+With a command after `--`, simvcr runs it and exits with its status. Without one it serves tests started from Xcode,
+through [the launcher](2027-01-01-xcode-launcher-design.md) that `install` sets up. `reset` clears a proxy that was left behind.
 
 ## How tests call simvcr
 
@@ -80,15 +82,16 @@ and the simulator shares the Mac's loopback interface.
 
 Start:
 
-    POST http://127.0.0.1:8973/v1/sessions
-    {"udid": "<SIMULATOR_UDID>", "test": "LoginTests/testLogin"}
+    POST http://127.0.0.1:<port>/v1/sessions
+    {"protocol": 1, "pid": <test runner>, "udid": "<SIMULATOR_UDID>", "test": "LoginTests/testLogin",
+     "directory": "/path/to/Recordings"}
 
-    201 {"id": "<session>", "mode": "replay"}
+    201 {"protocol": 1, "id": "<session>", "mode": "replay"}
     404 {"error": "No recording for LoginTests/testLogin"}
 
 End:
 
-    POST http://127.0.0.1:8973/v1/sessions/<session>/finish
+    POST http://127.0.0.1:<port>/v1/sessions/<session>/finish
     {}
 
     200 {"unmatched": [{"method": "GET", "url": "https://...", "reason": "all 2 recordings used"}],
@@ -96,7 +99,7 @@ End:
 
 Result, while recording:
 
-    POST http://127.0.0.1:8973/v1/sessions/<session>/result
+    POST http://127.0.0.1:<port>/v1/sessions/<session>/result
     {"result": "passed"}
 
 `finish` comes from a teardown block, which can still fail the test. `tearDown` runs after it and can fail the test
@@ -104,8 +107,9 @@ too, so the result comes from an `XCTestObservation`, which runs last but can no
 
 - The helper sends these with its own `URLSession`, configured to bypass the proxy, and blocks until the
   reply. `start` returns only when the recording is loaded and the proxy is set.
-- Port 8973 is the default. `--port` changes it; simvcr passes it to the wrapped `xcodebuild` as
-  `TEST_RUNNER_SIMVCR_PORT`, which reaches the test runner as `SIMVCR_PORT`.
+- simvcr picks a free port, unless `--port` sets one. It passes the port to the wrapped `xcodebuild` as
+  `TEST_RUNNER_SIMVCR_PORT`, which reaches the test runner as `SIMVCR_PORT`. Without that, the helper asks the launcher.
+- When the test runner ends, simvcr drops its open test and removes the proxy.
 - If simvcr is not running, `start` throws and the test fails with a message saying so.
 
 `start(for:)` takes the test case and, optionally, the `XCUIApplication`. It registers a teardown block that

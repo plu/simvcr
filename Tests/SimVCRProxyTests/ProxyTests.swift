@@ -242,4 +242,16 @@ struct ProxyTests {
     #expect(after == before)
     await fixture.cleanUp()
   }
+
+  @Test func `authorities created at the same time are the same`() throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: "simvcr-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let keys = Mutex<[Data]>([])
+    DispatchQueue.concurrentPerform(iterations: 8) { _ in
+      guard let authority = try? CertificateAuthority(directory: directory) else { return }
+      keys.withLock { $0.append(authority.publicKey) }
+    }
+    let saved = try CertificateAuthority(directory: directory).publicKey
+    #expect(keys.withLock { $0 } == Array(repeating: saved, count: 8))
+  }
 }

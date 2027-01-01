@@ -7,88 +7,6 @@ import SimVCRCore
 import Synchronization
 import Testing
 
-private final class FakeSimulators: SimulatorControlling {
-  let ports = Mutex<[String: Int]>([:])
-  let isLost = Mutex(false)
-
-  func trust(certificate _: URL, udid _: String) {}
-
-  func setProxy(port: Int, udid: String) {
-    ports.withLock { $0[udid] = port }
-  }
-
-  func proxyWasLost(udid _: String) -> Bool {
-    isLost.withLock { $0 }
-  }
-
-  func clearProxy(udid: String) {
-    ports.withLock { $0[udid] = nil }
-  }
-}
-
-/// Talks to the control server over HTTP, like the UI test helper.
-private struct Setup {
-  let fixture: Fixture
-  let simulators = FakeSimulators()
-  let manager: SessionManager
-  let server: ControlServer
-  let http = HTTPClient(eventLoopGroupProvider: .shared(MultiThreadedEventLoopGroup.singleton))
-  let base: String
-  let udid = UUID().uuidString
-
-  init(_ mode: Mode, _ fixture: Fixture, policy: ReplayPolicy = .strict) async throws {
-    self.fixture = fixture
-    manager = try SessionManager(
-      mode: mode, policy: policy, store: RecordingStore(directory: fixture.directory),
-      authority: fixture.proxyAuthority, client: fixture.upstreamClient(), control: simulators
-    )
-    server = ControlServer(manager: manager)
-    base = try await "http://127.0.0.1:\(server.start(port: 0))/v1/sessions"
-  }
-
-  func post(_ path: String, _ body: String, type: String = "application/json") async throws -> Reply {
-    try await http.send(base + path, .POST, headers: ["Content-Type": type], body: body)
-  }
-
-  func start(_ test: String = "LoginTests/testLogin", udid: String? = nil) async throws -> String {
-    try await startSession(test, udid: udid).id
-  }
-
-  func startSession(_ test: String, udid: String? = nil) async throws -> (id: String, mode: String) {
-    let reply = try await post("", #"{"udid": "\#(udid ?? self.udid)", "test": "\#(test)"}"#)
-    let json = try JSONSerialization.jsonObject(with: Data(reply.body.utf8)) as? [String: String]
-    #expect(reply.status == 201, "\(reply.body)")
-    return try (#require(json?["id"]), #require(json?["mode"]))
-  }
-
-  func end(_ id: String) async throws -> FinishResult {
-    try await JSONDecoder().decode(FinishResult.self, from: Data(post("/\(id)/finish", "{}").body.utf8))
-  }
-
-  func finish(_ id: String, _ result: String = "passed") async throws {
-    #expect(try await end(id).unmatched.isEmpty)
-    #expect(try await post("/\(id)/result", #"{"result": "\#(result)"}"#).status == 200)
-  }
-
-  func request(_ url: String, udid: String? = nil) async throws -> Reply {
-    let ports = simulators.ports.withLock { $0 }
-    let port = try #require(ports[udid ?? self.udid])
-    let app = fixture.app(proxyPort: port)
-    let reply: Result<Reply, any Error>
-    do { reply = try await .success(app.send(url)) } catch { reply = .failure(error) }
-    try await app.shutdown()
-    return try reply.get()
-  }
-
-  func stop() async throws {
-    await manager.shutdown()
-    await server.stop()
-    try await http.shutdown()
-    let remaining = simulators.ports.withLock { $0 }
-    #expect(remaining.isEmpty)
-  }
-}
-
 struct ControlTests {
   private func fixture() async throws -> Fixture {
     try await Fixture { _, response, index in response.send(status: 200, body: Data("\(index)".utf8)) }
@@ -291,14 +209,46 @@ struct ControlTests {
   @Test func `mistakes get clear answers`() async throws {
     let fixture = try await fixture()
     let setup = try await Setup(.replay, fixture)
-    let valid = #"{"udid": "\#(setup.udid)", "test": "A/testOne"}"#
+    let valid = setup.body("A/testOne")
     let missing = try await setup.post("", valid)
     #expect(missing.status == 404)
     #expect(missing.body.contains("No recording for A"))
+    #expect(missing.body.contains("Record it with: simvcr record"))
+    #expect(!missing.body.contains("recordings:"))
+    let elsewhere = try await setup.post("", setup.body("A/testOne", directory: "/no/such/folder"))
+    #expect(elsewhere.status == 404)
+    #expect(elsewhere.body.replacingOccurrences(of: "\\/", with: "/").contains("/no/such/folder does not exist"))
+    #expect(elsewhere.body.contains("recordings:"))
+    #expect(try await setup.post("", setup.body("A/testOne", directory: "Recordings")).status == 400)
     #expect(try await setup.post("", valid, type: "text/plain").status == 415)
-    #expect(try await setup.post("", "{}").status == 400)
-    #expect(try await setup.post("", #"{"udid": "booted", "test": "A/b"}"#).status == 500)
-    #expect(try await setup.post("", #"{"udid": "\#(setup.udid)", "test": "../b"}"#).status == 500)
+    #expect(try await setup.post("", #"{"protocol": 1}"#).status == 400)
+    #expect(try await setup.post("", setup.body("A/b", pid: 0)).status == 400)
+    #expect(try await setup.post("", setup.body("A/b", udid: "booted")).status == 500)
+    #expect(try await setup.post("", setup.body("../b")).status == 500)
+    try await setup.stop()
+    await fixture.cleanUp()
+  }
+
+  @Test func `each test says where its recording and its settings are`() async throws {
+    let fixture = try await fixture()
+    let setup = try await Setup(.record, fixture)
+    let folders = ["one", "two"].map { fixture.directory.appending(path: $0) }
+    for folder in folders {
+      let reply = try await setup.post("", setup.body("A/test", directory: folder.path))
+      let id = try #require(JSONSerialization.jsonObject(with: Data(reply.body.utf8)) as? [String: Any])["id"]
+      _ = try await setup.request(fixture.url)
+      try await setup.finish(#require(id as? String))
+      #expect(try RecordingStore(directory: folder).load("A/test")?.interactions.count == 1)
+    }
+    // Read for every test, so that a change counts at once.
+    let settings = folders[0].appending(path: "simvcr.json")
+    try Data(#"{"typo": 1}"#.utf8).write(to: settings)
+    let broken = try await setup.post("", setup.body("A/test", directory: folders[0].path))
+    #expect(broken.status == 500)
+    #expect(broken.body.contains("typo"))
+    #expect(try await setup.post("", setup.body("A/test", directory: folders[1].path)).status == 201)
+    try FileManager.default.removeItem(at: settings)
+    #expect(try await setup.post("", setup.body("A/test", directory: folders[0].path)).status == 201)
     try await setup.stop()
     await fixture.cleanUp()
   }

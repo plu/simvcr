@@ -8,7 +8,11 @@ class SampleTestCase: XCTestCase {
   override func setUp() async throws {
     continueAfterFailure = false
     try await meetOtherSimulator()
-    try SimVCR.start(for: self)
+    let environment = ProcessInfo.processInfo.environment
+    try SimVCR.start(
+      for: self, separateBy: environment["SEPARATE"] == nil ? [] : .device,
+      recordings: environment["RECORDINGS_FOLDER"]
+    )
     app.launch()
   }
 

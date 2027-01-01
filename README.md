@@ -48,13 +48,16 @@ To use the app after the test, for example for a screenshot, call `addTeardownBl
 ## Use
 
 ```sh
-simvcr record --dir Recordings -- xcodebuild test -scheme MyApp -destination '…'
-simvcr replay --dir Recordings -- xcodebuild test -scheme MyApp -destination '…'
+simvcr record -- xcodebuild test -scheme MyApp -destination '…'
+simvcr replay -- xcodebuild test -scheme MyApp -destination '…'
 ```
 
-To run tests from Xcode, leave out the `--` and the command. simvcr then runs until you press Ctrl-C.
+To run tests from Xcode, run `simvcr install` once. Cmd+U then replays, and `simvcr record` in a terminal turns
+recording on for your project until you press Ctrl-C. See
+[Run tests from Xcode](https://plu.github.io/simvcr/getting-started#run-tests-from-xcode).
 
-Each test has its own file, such as `Recordings/LoginTests/testLogin.json.gz`. Recording a test again replaces its
+Each test has its own file, such as `Recordings/LoginTests/testLogin.json.gz`, next to the file that calls
+`SimVCR.start`. [Another folder](https://plu.github.io/simvcr/getting-started#choose-the-folder) is possible. Recording a test again replaces its
 file, but only if the test passes.
 
 If the Mac's network changes during a test, for example because a VPN connects, the test fails and asks you to run it

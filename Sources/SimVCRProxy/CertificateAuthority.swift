@@ -15,21 +15,32 @@ public final class CertificateAuthority: Sendable {
 
   /// Reads the authority saved in `directory`, or creates it on first use.
   public init(directory: URL) throws {
-    certificateFile = directory.appending(path: "ca.pem")
+    let certificateFile = directory.appending(path: "ca.pem")
     let keyFile = directory.appending(path: "ca.key")
-    if let pem = try? String(contentsOf: certificateFile, encoding: .utf8),
-       let keyPEM = try? String(contentsOf: keyFile, encoding: .utf8),
-       let certificate = try? Certificate(pemEncoded: pem),
-       let key = try? P256.Signing.PrivateKey(pemRepresentation: keyPEM),
-       certificate.notValidAfter > Date(timeIntervalSinceNow: 86400)
-    {
-      self.certificate = certificate
-      self.key = key
-      return
+    self.certificateFile = certificateFile
+    // Two simvcr that start at once must not save the key of one and the certificate of the other.
+    (certificate, key) = try withFileLock(directory.appending(path: "ca.lock")) {
+      if let saved = Self.read(certificateFile, keyFile) { return saved }
+      return try Self.create(certificateFile, keyFile)
     }
-    key = P256.Signing.PrivateKey()
+  }
+
+  private static func read(_ certificateFile: URL, _ keyFile: URL) -> (Certificate, P256.Signing.PrivateKey)? {
+    guard let pem = try? String(contentsOf: certificateFile, encoding: .utf8),
+          let keyPEM = try? String(contentsOf: keyFile, encoding: .utf8),
+          let certificate = try? Certificate(pemEncoded: pem),
+          let key = try? P256.Signing.PrivateKey(pemRepresentation: keyPEM),
+          certificate.notValidAfter > Date(timeIntervalSinceNow: 86400)
+    else { return nil }
+    return (certificate, key)
+  }
+
+  private static func create(
+    _ certificateFile: URL, _ keyFile: URL
+  ) throws -> (Certificate, P256.Signing.PrivateKey) {
+    let key = P256.Signing.PrivateKey()
     let name = try DistinguishedName { CommonName("simvcr (\(ProcessInfo.processInfo.hostName.prefix(40)))") }
-    certificate = try Certificate(
+    let certificate = try Certificate(
       version: .v3,
       serialNumber: .init(),
       publicKey: .init(key.publicKey),
@@ -44,13 +55,17 @@ public final class CertificateAuthority: Sendable {
       },
       issuerPrivateKey: .init(key)
     )
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     try? FileManager.default.removeItem(at: keyFile)
     let created = FileManager.default.createFile(
       atPath: keyFile.path, contents: Data(key.pemRepresentation.utf8), attributes: [.posixPermissions: 0o600]
     )
     guard created else { throw SimVCRError("Cannot write \(keyFile.path)") }
     try Data(certificate.serializeAsPEM().pemString.utf8).write(to: certificateFile, options: .atomic)
+    return (certificate, key)
+  }
+
+  var publicKey: Data {
+    key.publicKey.rawRepresentation
   }
 
   /// `~/Library/Application Support/simvcr`
